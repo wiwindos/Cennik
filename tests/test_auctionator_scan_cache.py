@@ -66,7 +66,7 @@ def test_one_request_uses_cached_rows_without_reading_replicate_api_again(exchan
       assert(Cennik.db.market_scans[1].data=='2589:4:40:0:4:1:0')
       Game.completed(rows);Game.event('REPLICATE_ITEM_LIST_UPDATE')
       assert(#Cennik.db.market_scans==1 and Game.apiReads==0)
-      assert(not Cennik.MarketCollector:StartManual())
+      assert(Cennik.MarketCollector:StartManual())
     ''')
 
 

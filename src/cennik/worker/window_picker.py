@@ -97,6 +97,14 @@ class WindowPicker(ttk.Frame):
             label.image = ImageTk.PhotoImage(bitmap, master=dialog)
             label.configure(image=label.image)
             label.pack(padx=12, pady=8)
-            ttk.Label(dialog, text='Снимок выбранного HWND. Проверьте персонажа перед сохранением настройки.', wraplength=760).pack(padx=12, pady=8)
-        except (OSError, ValueError) as error:
+            caption = ('Показана видимая область выбранного WoW: клиент вернул чёрный снимок. '
+                'Перекрывающие окна тоже попадут в изображение; при необходимости сдвиньте Worker и повторите просмотр.'
+                if getattr(self.backend,'preview_source',None)=='visible' else
+                'Снимок выбранного HWND. Проверьте персонажа перед сохранением настройки.')
+            ttk.Label(dialog, text=caption, wraplength=760).pack(padx=12, pady=8)
+            dialog.transient(self.winfo_toplevel())
+            dialog.lift()
+        except (OSError, ValueError, tk.TclError) as error:
             self.note.set(str(error))
+            from tkinter import messagebox
+            messagebox.showerror('Предпросмотр окна WoW',str(error),parent=self.winfo_toplevel())

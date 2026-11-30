@@ -185,6 +185,7 @@ function S:RenderOverlay()
     p.pauseAll=button(p,"Пауза все",198,-48,130,function() S:Pause(); C:Refresh() end)
     p.add=button(p,"Добавить",338,-48,110,function() S:ShowEditor() end)
     button(p,"Все цели",458,-48,130,function() U:Attach(); U:Show(); U:SelectSection("Sniper") end)
+    button(p,"Автоторговля",596,-48,140,function() C.Trading:Show("snipe") end)
     p.resume=p.resumeAll
     local listTitle=text(p,"Цели поиска · выберите предмет",18,-91,left); readable(listTitle)
     p.scroll=C.Fonts:CreateFrame("ScrollFrame",nil,p,"UIPanelScrollFrameTemplate"); p.scroll:SetPoint("TOPLEFT",18,-116); p.scroll:SetSize(left-18,height-190); p.scroll:SetClipsChildren(true)
@@ -231,7 +232,6 @@ function S:RenderOverlay()
       if rule then S:ShowEditor(rule.definition.item_id,rule) end
     end)
     p.remove=button(p,"Удалить",rightX+2*(right+8)/3,-height+74,(right-16)/3,function() S:RemoveGoal(C.db.sniper.rules[S.selected or ""]) end)
-    p.reconcile=button(p,"Уточнить результат",rightX,-height+110,right,function() S:ShowReconcile() end)
     p.cancel=button(p,"Отменить котировку",rightX,-height+110,right,function() S:StopPurchase() end)
     p.offers=button(p,"Посмотреть лоты",rightX,-height+38,right,function() S:ShowOffers() end)
     p.footer=text(p,"",18,-height+64,left); readable(p.footer,13); p.footer:SetHeight(50); p.footer:SetJustifyV("TOP")
@@ -277,7 +277,6 @@ function S:RenderOverlay()
     p.layout=signature; p.body:SetHeight(math.max(p.scroll:GetHeight(),-y)); p.scroll:UpdateScrollChildRect()
     p.scroll:SetVerticalScroll(math.min(p.scroll:GetVerticalScroll(),math.max(0,p.scroll:GetVerticalScrollRange())))
   end
-  visible(p.reconcile,pending and pending.sniper and pending.stage=="unknown")
   visible(p.cancel,pending and pending.sniper and (pending.stage=="await_quote" or pending.stage=="quoted"))
   visible(p.next,not (pending and pending.sniper)); visible(p.best,not (pending and pending.sniper)); visible(p.latest,self.latestFinding~=nil)
   enabled(p.resumeAll,not pending); enabled(p.pauseAll,not pending)
@@ -291,7 +290,7 @@ function S:RenderOverlay()
   enabled(p.offers,selected~=nil and not pending)
   setText(p.toggle,selected and selected.enabled and "Пауза" or "Пуск")
   if pending and pending.sniper then
-    local description=({await_quote="Получаем котировку. Покупка ещё не отправлена.",quoted="Проверьте цену и нажмите «Подтвердить».",buying="Запрос покупки отправлен. Ждём ответа игры.",unknown="Результат неизвестен. Повторная покупка заблокирована."})[pending.stage]
+    local description=({await_quote="Получаем котировку. Покупка ещё не отправлена.",quoted="Проверьте цену и нажмите «Подтвердить».",buying="Запрос покупки отправлен. Ждём ответа игры.",unknown="Результат не подтверждён; поиск продолжится автоматически."})[pending.stage]
     self:SetFindingDetails(C.Items:Label(pending.item_id) .. " (#" .. pending.item_id .. ")\nКоличество: " .. pending.quantity .. " шт.\nЗа штуку: " .. money(pending.unit_price) .. "\nПолная стоимость: " .. money(pending.cost) .. "\n" .. (description or "Ожидание ответа"),pending.attempt_id or "pending")
     setText(p.buy,pending.stage=="quoted" and ("Подтвердить за " .. money(pending.cost)) or "Ожидание результата…")
     enabled(p.buy,pending.stage=="quoted")

@@ -14,6 +14,8 @@ local menuItems={
   {id="market",label="Подтвердить текущий рынок",collector=true},
   {id="automation",label="Автоцикл: статус"},
   {id="auto_scan",label="Автоскан",collector=true},
+  {id="trading",label="Автоторговля / ловушка / продажа",auction=true},
+  {id="crawler",label="Краулер · поиск гэпа / автовыкуп",auction=true},
 }
 function U:MenuReason(item)
   if C.collectorOnly and not item.collector then return "В режиме сборщика доступны только сбор и диагностика" end
@@ -27,7 +29,9 @@ function U:MenuAction(item)
   if item.auction then
     C.UI:Attach();C.UI:Show()
     if not C.UI.frame then self.menuNote:SetText(C.Adapter.error or "Не удалось открыть вкладку Cennik. Проверьте Auctionator");return false end
-    if item.section then C.UI:SelectSection(item.section) else C.UI:SelectSection("Opportunities") end
+    if item.id=="crawler" then C.Trading:Show("crawler")
+    elseif item.id=="trading" then C.Trading:Show()
+    elseif item.section then C.UI:SelectSection(item.section) else C.UI:SelectSection("Opportunities") end
   elseif item.id=="production" then C.Production:Show()
   elseif item.id=="professions" then C.Professions:Capture()
   elseif item.id=="role" then C.CharacterRole:Show()

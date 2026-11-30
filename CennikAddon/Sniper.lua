@@ -18,6 +18,10 @@ function S:Notice(text)
   if self.RenderOverlay then self:RenderOverlay() end
 end
 function S:Emit(kind,fields)
+  if fields and fields.rule_id and C.Trading and C.Trading.trapRules and C.Trading.trapRules[fields.rule_id] then
+    C.db.sniper.sequence=(C.db.sniper.sequence or 0)+1
+    C.Trading:Record(kind,fields);return
+  end
   local db=C.db.sniper
   db.sequence=(db.sequence or 0)+1
   local event={id=C.db.device_id .. ":snipe:" .. db.sequence,kind=kind,at=C:Now(),base_revision=db.revision}
@@ -105,7 +109,7 @@ function S:Initialize()
     db.budget_copper=book.budget_copper; db.revision=book.revision
   end
   for _,rule in pairs(db.rules) do rule.refreshing=nil end
-  self.sharedBlocked=book and book.purchase_unresolved==true or false
+  self.sharedBlocked=false -- Unconfirmed purchases no longer pause other characters.
   if book and book.shared_progress and not C.db.pending then
     local spent=0
     for id,total in pairs(book.shared_progress) do
@@ -123,14 +127,20 @@ function S:Initialize()
     end
     if next(book.shared_progress) then db.spent=spent end
   end
-  if C.db.pending and C.db.pending.sniper then C.db.pending.stage="unknown"; self:Notice("Покупка прервана reload: проверьте почту и уточните результат") end
+  if C.db.pending and C.db.pending.sniper then
+    local pending=C.db.pending;pending.stage="unknown"
+    C_Timer.After(0,function() if C.db.pending==pending then S:PurchaseUnknown("Перезагрузка до подтверждения покупки") end end)
+  end
   if self.InstallAuctionatorButtons then self:InstallAuctionatorButtons() end
   if not self.hooked then
     self.hooked=true
-    for _,name in ipairs({"SendSearchQuery","SendSellSearchQuery","SendBrowseQuery","SearchForItemKeys","RequestMoreBrowseResults","RequestMoreItemSearchResults","RequestMoreCommoditySearchResults","ReplicateItems","PlaceBid","StartCommoditiesPurchase","ConfirmCommoditiesPurchase","PostItem","PostCommodity","CancelAuction"}) do
+    for _,name in ipairs({"SendSearchQuery","SendSellSearchQuery","SendBrowseQuery","SearchForItemKeys","RequestMoreBrowseResults","RequestMoreItemSearchResults","RequestMoreCommoditySearchResults","QueryOwnedAuctions","ReplicateItems","PlaceBid","StartCommoditiesPurchase","ConfirmCommoditiesPurchase","PostItem","PostCommodity","ConfirmPostItem","ConfirmPostCommodity","CancelAuction"}) do
       if C_AuctionHouse[name] then hooksecurefunc(C_AuctionHouse,name,function()
         S.window[#S.window+1]=GetTime(); S.lastSend=GetTime()
-        if not C.Adapter.sending then
+        if not C.Adapter.sending and not (C.Trading and C.Trading:HandlesManual()) then
+          if C.db.pending and C.db.pending.trading then
+            C.db.pending.external_conflict=true;C.Trading:Unknown("Другая операция аукциона во время выставления")
+          end
           S:HoldForManualSearch(name=="ReplicateItems" and "Полный скан Auctionator" or "Ручной поиск или другая операция аукциона",
             name=="ReplicateItems" and "scan" or "manual")
         end
@@ -225,6 +235,7 @@ end
 function S:HoldForManualSearch(reason,source)
   -- A timeout cannot tell us that the player has finished reading search results.
   source=source or "manual"
+  if C.Trading then C.Trading:Yield(reason) end
   if self.manualHold and self.manualHoldSource~="tab" and self.manualHoldSource~="scan" and (source=="tab" or source=="scan") then return end
   if not self.manualHold then self:CancelSearch(reason) end
   self.manualHold=reason;self.manualHoldSource=source
@@ -254,12 +265,27 @@ function S:Traffic()
   local recent={}; for _,at in ipairs(self.window) do if GetTime()-at<60 then recent[#recent+1]=at end end
   self.window=recent; return #recent
 end
-function S:CanSend()
+function S:CanSend(trading,strategy)
+  if C.Trading and C.Trading:CrawlerRunning() and not (trading and strategy and strategy.crawler) then return false end
   if C.Automation and C.Automation.quiescing then return false end
-  return not self.manualHold and not self.foreignTab and C.Adapter:Ready("sniper") and not C.db.pending and not C.Scanner.active
+  if not self.current and not (trading and C.Trading and C.Trading.search) and C.MarketCollector:WantsTurn() then return false end
+  local fast=trading and C.Trading and C.Trading.db and C.Trading.db.enabled and C.Trading.db.fast
+    and self.interval<=self.minimumInterval
+  local individual=trading and strategy~=nil and C.Trading~=nil
+  local due=GetTime()-(self.lastSend or -100)>=self.interval
+  if individual then
+    fast=C.Trading:Fast(strategy) and self.interval<=self.minimumInterval
+    due=GetTime()-(strategy.last_search_at or -100)>=(C.Trading:Fast(strategy) and 0 or 1.25)
+    if self.interval>self.minimumInterval then due=due and GetTime()-(self.lastSend or -100)>=self.interval end
+  end
+  local allowed=not self.manualHold and not self.foreignTab
+  if C.Trading and C.Trading:WantsWork() then allowed=C.Trading:BackgroundAllowed() end
+  return allowed
+    and C.Adapter:Ready(trading and "trading" or "sniper") and not C.db.pending and not C.Scanner.active
+    and not (C.Trading and C.Trading.action)
     and not (C.MarketCollector and (C.MarketCollector.requested_at or C.MarketCollector.packing))
-    and GetTime()>=(self.pauseUntil or 0) and GetTime()-(self.lastSend or -100)>=self.interval
-    and self:Traffic()<48
+    and GetTime()>=(self.pauseUntil or 0) and (individual and due or not individual and (fast or due))
+    and (individual or fast or self:Traffic()<48)
 end
 function S:Send(name,...)
   if not self:CanSend() then return false end
@@ -375,8 +401,13 @@ end
 function S:Tick(elapsed)
   self.elapsed=self.elapsed+elapsed; if self.elapsed<0.1 then return end; self.elapsed=0
   if not C.db or not C.db.sniper then return end
+  if C.db.pending and C.db.pending.sniper and C.db.pending.stage=="unknown" then self:PurchaseUnknown("Восстановление неподтверждённой покупки") end
   if self.RenderOverlay then self:RenderOverlay() end
   if C.db.pending then return end
+  if C.Trading and C.Trading:CrawlerRunning() then
+    if self.current then self:CancelSearch("Аукцион занят краулером") end
+    return
+  end
   if not C.Adapter:Open() then if self.current then self:CancelSearch("Аукцион закрыт") end; return end
   local p=self.current
   if p and GetTime()-p.started>30 then
@@ -384,6 +415,7 @@ function S:Tick(elapsed)
     p.rule=p.rule or {}; p.rule.checked_at=GetTime(); self:CancelSearch("Таймаут поиска; результат неизвестен"); return
   end
   if not p and C.Automation and (C.Automation:ScanDue() or C.Automation:SaveDue()) then return end
+  if not p and C.Trading and (C.Trading:OwnsSearch() or C.Trading:SearchDue()) then return end
   if not self:CanSend() then return end
   if not p then
     local entry=table.remove(self.details,1)

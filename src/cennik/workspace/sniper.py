@@ -220,6 +220,8 @@ class SniperBook:
         return {"format_version": 1, "text": encode_rules([SnipeRule.model_validate(r) for r in book["rules"]], book["budget_copper"])}
 
     def catalog(self):
+        from cennik.addon.catalog_names import with_item_names
+
         from .data import WorkspaceProvider
 
         generation = self.w.market.generation()
@@ -228,6 +230,7 @@ class SniperBook:
         with self.w.market.lock, WorkspaceProvider(self.w.market, self.w.market_key, datetime.now(UTC)) as provider:
             recipes = provider.recipes()
             items = self.w.market.rows("SELECT item_id,name,vendor_buy_copper FROM items ORDER BY item_id LIMIT 20001")
+        items = with_item_names({"items": items})["items"]
         self._catalog = {"workspace_id": self.w.identity, "generation": generation,
             "truncated": len(items) > 20000 or len(recipes) > 10000,
             "items": items[:20000], "recipes": [{"spell_id": r.spell_id, "version_hash": r.version_hash,

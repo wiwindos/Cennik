@@ -49,6 +49,34 @@ def signal(lua):
     return decode_signal(image, "123456abcdef")[0]
 
 
+def test_interact_target_binding_waits_for_saved_npc_without_wasting_reopen_inputs(workspace, tmp_path):
+    lua = automatic(workspace, tmp_path)
+    lua.execute('''
+      local a=Cennik.Automation
+      a.config.interact_key='F10';a.db.npc_id=8719
+      GetBindingAction=function() return Game.interactBinding or 'INTERACTTARGET' end
+      local original=UnitGUID
+      UnitGUID=function(unit)
+        if unit=='target' then return Game.interactTarget end
+        if unit=='softinteract' then return Game.softTarget end
+        return original(unit)
+      end
+      AuctionHouseFrame:Hide();a:Tick(1)
+      assert(a.code==5 and a.reason_code==13)
+      Game.softTarget='Creature-0-1-1-1-8719-0001';a:Tick(1)
+      assert(a.code==4,'a client-provided interaction target needs no manual target click')
+      Game.softTarget=nil
+      Game.interactTarget='Creature-0-1-1-1-999-0001';a:Tick(1)
+      assert(a.code==5 and a.reason_code==14)
+      Game.interactTarget='Creature-0-1-1-1-8719-0001';a:Tick(1)
+      assert(a.code==4)
+      Game.interactBinding='';a:Tick(1)
+      assert(a.code==5 and a.reason_code==15)
+      Game.interactBinding='MACRO Auctioneer';Game.interactTarget=nil;a:Tick(1)
+      assert(a.code==4,'custom interaction macros can still select their own target')
+    ''')
+
+
 def test_full_scan_reload_closed_npc_and_selective_sniper_restore(workspace, tmp_path):
     lua = automatic(workspace, tmp_path)
     lua.execute("""
@@ -254,29 +282,29 @@ def test_restore_in_new_lua_session_reopens_overlay_and_resumes_queries(workspac
     """)
 
 
-def test_manual_operations_and_full_queue_pause_automatic_work(workspace,tmp_path):
+def test_real_operations_defer_scan_but_old_tab_holds_and_full_queue_do_not(workspace,tmp_path):
     lua=automatic(workspace,tmp_path)
     install_full_scan(lua)
     lua.execute("""
       Cennik.Sniper:HoldForManualSearch('Manual Auctionator search')
+      Cennik.Adapter.shopping=true
       Cennik.Automation:Tick(1);Cennik.MarketCollector:Tick(1)
       assert(Game.replicates==0 and Cennik.Automation.code==1)
       assert(not Cennik.Automation.quiescing)
-      assert(Cennik.Sniper:ResumeSearch())
+      Cennik.Adapter.shopping=false
       Cennik.Bulk.active=true;Cennik.MarketCollector:Tick(1)
       assert(Game.replicates==0 and Cennik.Bulk.active)
       Cennik.Bulk.active=false
       GetCurrentKeyBoardFocus=function() return true end
-      Cennik.MarketCollector:Tick(1);assert(Game.replicates==0)
-      GetCurrentKeyBoardFocus=function() return nil end
       InCombatLockdown=function() return true end
-      Cennik.MarketCollector:Tick(1);assert(Game.replicates==0)
-      InCombatLockdown=function() return false end
       Cennik.db.market_scans={{scan_id='a'},{scan_id='b'},{scan_id='c'}}
+      Game.advance(3)
       Cennik.MarketCollector:Tick(1)
-      assert(Game.replicates==0 and #Cennik.db.market_scans==3)
+      assert(Game.replicates==1 and #Cennik.db.market_scans==3)
       assert(not Cennik.Automation:ScanCapacity())
       assert((Cennik.db.collector.rotated or 0)==0)
+      Game.event('REPLICATE_ITEM_LIST_UPDATE')
+      assert(#Cennik.db.market_scans==3 and Cennik.db.collector.rotated==1)
       Cennik.db.market_scans={{scan_id='a',packed_bytes=45000000},{scan_id='b',packed_bytes=45000000}}
       assert(not Cennik.Automation:ScanCapacity(),'Byte budget must preserve pending scans too')
     """)

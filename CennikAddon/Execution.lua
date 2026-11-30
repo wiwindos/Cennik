@@ -4,6 +4,7 @@ C.Execution = E
 function E:Unknown(reason)
   local pending=C.db.pending
   if not pending then return end
+  if pending.trading then return C.Trading:Unknown(reason) end
   if pending.sniper then return C.Sniper:PurchaseUnknown(reason) end
   pending.stage="unknown"
   local task=C.db.tasks[pending.task_id]
@@ -66,6 +67,7 @@ function E:Timeout(pending)
 end
 function E:Confirm() -- a separate real player click; never called by price events
   local p=C.db.pending
+  if p and p.trading then return C.Trading:ConfirmPost() end
   if p and p.sniper then return C.Sniper:ConfirmPurchase() end
   if not p or p.stage~="quoted" or C:Now()-p.quoted_at>10 then return false end
   local task=C.db.tasks[p.task_id]
@@ -107,6 +109,7 @@ end
 function E:Stop()
   local p=C.db.pending
   if not p then return end
+  if p.trading then return C.Trading:Unknown("Выставление отправлено; остановка не подтверждает отмену") end
   if p.sniper then return C.Sniper:StopPurchase() end
   if p.stage=="await_quote" or p.stage=="quoted" then
     C.Adapter:Call("CancelCommoditiesPurchase")
@@ -116,6 +119,7 @@ end
 function E:OnEvent(event,...)
   local p=C.db and C.db.pending
   if not p or p.external_conflict then return end
+  if p.trading then return end
   if p.sniper then return C.Sniper:OnPurchaseEvent(event,...) end
   if (event=="ADDON_ACTION_BLOCKED" or event=="ADDON_ACTION_FORBIDDEN") and ...~="CennikAddon" then return end
   if event=="COMMODITY_PURCHASE_SUCCEEDED" or event=="COMMODITY_PURCHASE_FAILED" then
@@ -153,6 +157,7 @@ end
 function E:Reconcile(bought,quantity,cost) -- explicit player declaration after mailbox/history check
   local p=C.db.pending
   if not p or p.stage~="unknown" then return false end
+  if p.trading then return C.Trading:Reconcile(bought) end
   if p.sniper then return C.Sniper:Reconcile(bought,quantity,cost) end
   if bought then
     if not C:Integer(quantity) or not C:Integer(cost) then return false end

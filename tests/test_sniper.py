@@ -107,17 +107,14 @@ def test_expired_reference_never_substitutes_monthly_median(exchange):
     assert result[0] is False
 
 
-def test_purchase_unknown_blocks_duplicate_and_can_be_reconciled(exchange):
+def test_purchase_unknown_after_reload_continues_without_manual_confirmation(exchange):
     lua = game(exchange, gear=True)
     found(lua, gear=True)
-    lua.execute("Game.click(function() Cennik.Sniper:Buy(r.definition.id) end); Cennik:Initialize()")
-    assert lua.eval("Cennik.db.pending.stage") == "unknown"
-    assert lua.eval("r.bought") == 0
-    result = lua.eval("Cennik.Sniper:Buy(r.definition.id)")
-    assert result[0] is False
-    lua.execute("assert(not Cennik.Execution:Reconcile(true,40,400)); assert(Cennik.Execution:Reconcile(true,1,400))")
-    assert lua.eval("r.bought") == 1
+    lua.execute("Game.click(function() Cennik.Sniper:Buy(r.definition.id) end); Cennik:Initialize();Game.advance(0)")
     assert lua.eval("Cennik.db.pending") is None
+    assert lua.eval("r.bought") == 0
+    assert lua.eval("#Cennik.db.sniper.unconfirmed_purchases") == 1
+    assert lua.eval("Cennik.db.sniper.unconfirmed_purchases[1].item_id") == 2589
 
 
 def test_old_budget_does_not_block_findings_but_changed_auction_is_blocked(exchange):
@@ -941,8 +938,7 @@ def test_nested_catalog_and_auxiliary_dialogs_open_above_their_owner(exchange):
       s:ShowHistory(); current=above(current)
       s:ShowManualBought(r.definition.id); current=above(current)
       Cennik.db.pending={sniper=true,stage='unknown',quantity=1,cost=10}
-      s:ShowReconcile(); current=above(current)
-      Cennik.db.pending=nil
+      s:ShowReconcile(); assert(Cennik.db.pending==nil and s.activeWindow==current)
       Cennik.UI:ShowTaskDetails(t); local details=above(current)
       s:ShowFindings(); above(details)
       Cennik.UI:ShowTaskDetails(t); assert(s.activeWindow==details and details:IsVisible())
@@ -1203,3 +1199,30 @@ def test_current_search_price_and_depth_are_not_replaced_by_an_older_auction_cac
     assert lua.eval("Game.click(function() return Cennik.Sniper:Buy(r.definition.id) end)") is False
     assert lua.eval("Cennik.db.pending") is None
     assert lua.eval("Game.calls[#Game.calls].kind") == "search"
+
+
+@pytest.mark.parametrize("cache", ["nil", "{auctionID=id,buyoutAmount=400}"])
+def test_fresh_item_search_can_validate_an_incomplete_id_cache(exchange, cache):
+    lua = game(exchange, quantity=1, gear=True)
+    lua.execute("C_AuctionHouse.GetAuctionInfoByID=function(id) return "+cache+" end")
+    found(lua, gear=True)
+    assert lua.eval("Game.click(function() return Cennik.Sniper:Buy(r.definition.id) end)") is True
+    assert lua.eval("Game.calls[#Game.calls].kind") == "bid"
+    assert lua.eval("Cennik.db.pending.quantity") == 1
+
+
+def test_item_search_fallback_requires_full_results_and_explicit_foreign_ownership(exchange):
+    lua = game(exchange, quantity=1, gear=True)
+    found(lua, gear=True)
+    lua.execute("""
+      lot=Cennik.Sniper.alerts[r.definition.id]
+      C_AuctionHouse.GetAuctionInfoByID=function() return nil end
+      Game.full=false;assert(not Cennik.Adapter:LotStillAvailable(lot))
+      Game.full=true;Game.items[2589][1].containsOwnerItem=nil
+      assert(not Cennik.Adapter:LotStillAvailable(lot))
+      Game.items[2589][1].containsOwnerItem=false;Game.items[2589][1].containsAccountItem=true
+      assert(not Cennik.Adapter:LotStillAvailable(lot))
+      Game.items[2589][1].containsAccountItem=false;Game.items[2589]={}
+      assert(not Cennik.Adapter:LotStillAvailable(lot))
+      assert(not Cennik.db.pending and Game.calls[#Game.calls].kind=='search')
+    """)

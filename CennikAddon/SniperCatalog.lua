@@ -1,8 +1,9 @@
 local _, C = ...
 local S=C.Sniper
+local emptyCatalog={items={},recipes={}}
 function S:Catalog()
   local catalog=CennikImport and CennikImport.sniper_catalog
-  if not catalog or catalog.workspace_id~=C.db.workspace_id then return {items={},recipes={}} end
+  if not catalog or catalog.workspace_id~=C.db.workspace_id then return emptyCatalog end
   return catalog
 end
 function S:CatalogItem(item)
@@ -16,9 +17,35 @@ end
 local function fold(value)
   local upper={"А","Б","В","Г","Д","Е","Ё","Ж","З","И","Й","К","Л","М","Н","О","П","Р","С","Т","У","Ф","Х","Ц","Ч","Ш","Щ","Ъ","Ы","Ь","Э","Ю","Я"}
   local lower={"а","б","в","г","д","е","ё","ж","з","и","й","к","л","м","н","о","п","р","с","т","у","ф","х","ц","ч","ш","щ","ъ","ы","ь","э","ю","я"}
-  value=string.lower(value)
+  -- Byte-wise locale lowercasing on Windows can corrupt UTF-8 Cyrillic.
+  value=value:gsub("[A-Z]",function(letter) return string.char(letter:byte()+32) end)
   for i,letter in ipairs(upper) do value=value:gsub(letter,lower[i]) end
   return value
+end
+function S:NameSortKey(value) return fold(value):gsub("ё","е") end
+function S:LocalMatches(query,limit)
+  local matches,seen={},{ };local needle=fold(query or "");limit=limit or 8
+  if #needle<2 then return matches end
+  local cached=C_Item and C_Item.IsItemDataCachedByID
+  local function add(id,name)
+    if not id or seen[id] or #matches>=limit then return end
+    local info=type(cached)=="function" and cached(id) and C.Items:Read(id)
+    local label=info and info.name or name or ""
+    if fold(label):find(needle,1,true) or fold(name or ""):find(needle,1,true) or tostring(id)==needle then
+      matches[#matches+1]={item_id=id,name=label};seen[id]=true
+    end
+  end
+  for _,row in ipairs(self:Catalog().items or {}) do add(row.item_id,row.name) end
+  for _,row in pairs(C.Trading and C.Trading.db and C.Trading.db.strategies or {}) do
+    local info=C.Items:Read(row.item_id);add(row.item_id,info and info.name)
+  end
+  if C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerItemInfo then
+    for bag=0,4 do for slot=1,C_Container.GetContainerNumSlots(bag) do
+      local info=C_Container.GetContainerItemInfo(bag,slot)
+      if info and info.itemID then local item=C.Items:Read(info.itemID);add(info.itemID,item and item.name) end
+    end end
+  end
+  return matches
 end
 function S:Lookup(query,callback)
   query=(query or ""):match("^%s*(.-)%s*$")

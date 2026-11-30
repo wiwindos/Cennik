@@ -56,7 +56,8 @@ def main():
     command = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--onefile", "--windowed", "--name", product_name,
         "--paths", str(ROOT / "src"), "--distpath", str(output), "--workpath", str(build / "work"), "--specpath", str(build),
         "--icon", str(icon), "--add-data", str(addon)+":CennikAddon", "--add-data", str(notice_file)+":.",
-        "--hidden-import", "pystray._win32"]
+        "--hidden-import", "pystray._win32",
+        "--add-data", str(ROOT / "src/cennik/reference/game_names.json")+":cennik/reference"]
     for module_name in ("duckdb", "pyarrow", "sqlite3", "fastapi", "uvicorn", "pytest", "numpy", "pandas", "matplotlib", "IPython"):
         command.extend(["--exclude-module", module_name])
     subprocess.run([*command, str(ROOT / "tools" / ("worker_entry.py" if args.worker else "collector_entry.py"))], cwd=ROOT, check=True)

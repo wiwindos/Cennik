@@ -35,6 +35,10 @@ end
 function M:Failed(code, detail, reported)
   self.cacheOwner=nil;self.cacheRows=nil;self.response_received_at=nil;self.expected_count=nil
   self.auctionatorStarting=nil
+  if self.manualFlight then
+    self.manualRequested=true;self.manualFlight=nil
+    self.manualRetryAt=GetTime()+math.max(5,(C.db.collector.next_at or C:Now())-C:Now())
+  end
   C.db.collector.last_scan={full=false,count=0,reported_count=reported or 0,code=code,
     error=detail or (C.CollectorStatus.codes[code] or {})[2] or code}
   if C.CollectorStatus then C.CollectorStatus:Set(code,detail) end
@@ -104,7 +108,7 @@ function M:Initialize()
     hooksecurefunc(C_AuctionHouse,"ReplicateItems",function()
       if not C.db or not C.db.collector then return end
       local started=M.auctionatorStarting;M.auctionatorStarting=nil
-      if not (C.CollectorStatus and C.CollectorStatus:IsEnabled()) and not M.ownRequest then return end
+      if not (C.CollectorStatus and C.CollectorStatus:IsEnabled()) and not C.db.collector.enabled and not M.ownRequest then return end
       M.requestObserved=true
       if M.packing then
         C.db.collector.next_at=C:Now()+M.interval
@@ -122,6 +126,7 @@ function M:Initialize()
         return
       end
       M.auction_context=context
+      M.manualRequested=nil;M.manualRetryAt=nil
       local scanner=Auctionator and Auctionator.State and Auctionator.State.FullScanFrameRef
       M.cacheOwner=started==scanner and M:CanReuseScanner(scanner) and scanner.inProgress and scanner or nil
       M.cacheRows=nil;M.response_received_at=nil;M.expected_count=nil
@@ -144,46 +149,57 @@ function M:ScannerCanStart(scanner)
   local ok,ready=pcall(scanner.CanInitiate,scanner)
   return ok and ready
 end
+function M:WantsTurn()
+  local state=C.db and C.db.collector
+  if not state or self.requested_at or self.packing or not C.Adapter:Open() then return false end
+  if self.manualRequested and GetTime()<(self.manualRetryAt or 0) then return false end
+  if not self.manualRequested and (not state.enabled or C:Now()<(state.next_at or 0)) then return false end
+  if C.Automation and C.Automation.quiescing then return false end
+  if not C:MarketBindingMatches(state.market or C.db.current_market) or not C.AuctionContext:Check("collect") then return false end
+  local scanner=Auctionator and Auctionator.State and Auctionator.State.FullScanFrameRef
+  return scanner and type(scanner.CanInitiate)=="function" and self:ScannerCanStart(scanner)
+    and C_AuctionHouse.IsThrottledMessageSystemReady()
+end
 function M:Available(manual)
   manual=manual==true
-  if C.Automation and C.Automation.config and C.Automation.config.any_character and not C.Automation.config.client_id then return false,"Подключаем персонажа к Worker","BUSY" end
   if C.Automation and C.Automation.quiescing then return false,"Подготовка безопасного сохранения","BUSY" end
-  if manual and
-      (#(C.db.market_scans or {})>=self.maxQueue or self:QueuedBytes()+self.maxBytes>self.maxTotalBytes) then
-    return false,"Очередь снимков заполнена: сохраните данные через /reload, дождитесь отправки и загрузите подтверждение ещё одним /reload","QUEUE_FULL"
-  end
-  if C.Automation and C.Automation:IsActive() and not C.Automation:ScanCapacity() then
-    return false,"Автоцикл ждёт выгрузки накопленных сканов; новый запрос не заменяет ожидающие снимки","QUEUE_FULL"
-  end
-  if C.Automation and C.Automation:IsActive() and C.Sniper and (C.Sniper.manualHold or C.Sniper.foreignTab) then
-    return false,"Ручная операция AH: автоматический скан ожидает возврата в Cennik","BUSY"
-  end
-  if C.Automation and C.Automation:IsActive() and ((GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus()) or (InCombatLockdown and InCombatLockdown())) then
-    return false,"Автоматический скан ждёт завершения ввода текста или боя","BUSY"
-  end
   local state=C.db.collector
   if not state or not C:MarketBindingMatches(state.market or C.db.current_market) then return false,"Подтвердите рынок персонажа","UNBOUND" end
   if not C.Adapter:Open() then return false,"Откройте аукцион","WAIT_AUCTION" end
   local contextOK,contextReason,contextCode=C.AuctionContext:Check("collect")
   if not contextOK then return false,contextReason,contextCode end
   if self.requested_at or self.packing or C.Adapter.fullScan or C.Adapter.shopping or C.Scanner.active or C.db.pending then return false,"Аукцион занят","BUSY" end
-  if C:Now()<(state.next_at or 0) then return false,"Следующий запрос через " .. math.ceil((state.next_at-C:Now())/60) .. " мин","COOLDOWN" end
+  if C.Trading and (C.Trading.manualFinancial or C.Trading.manual) then return false,"Жду завершения вашей операции аукциона","BUSY" end
+  if not manual and C:Now()<(state.next_at or 0) then return false,"Следующий запрос через " .. math.ceil((state.next_at-C:Now())/60) .. " мин","COOLDOWN" end
   local scanner=Auctionator and Auctionator.State and Auctionator.State.FullScanFrameRef
   if not scanner or type(scanner.InitiateScan)~="function" or type(scanner.CanInitiate)~="function" then return false,"Auctionator не предоставляет совместимый полный скан","UNSUPPORTED" end
-  if manual and C_AuctionHouse and type(C_AuctionHouse.IsThrottledMessageSystemReady)=="function" and not C_AuctionHouse.IsThrottledMessageSystemReady() then return false,"Игровой сервер пока не разрешает запросы аукциона. Повторите позже; точное время ожидания неизвестно","SCAN_REJECTED" end
+  if manual and C_AuctionHouse and type(C_AuctionHouse.IsThrottledMessageSystemReady)=="function" and not C_AuctionHouse.IsThrottledMessageSystemReady() then return false,"Жду разрешения игрового сервера; точное время ожидания неизвестно","SCAN_REJECTED" end
   if not self:ScannerCanStart(scanner) then
-    return false,manual and "Сервер / Auctionator пока не разрешает полный скан. Повторите позже; точное время ожидания неизвестно" or "Auctionator ещё не готов к полному скану",manual and "SCAN_REJECTED" or "BUSY"
+    return false,manual and "Жду разрешения сервера / Auctionator на полный скан; запущу автоматически" or "Auctionator ещё не готов к полному скану",manual and "SCAN_REJECTED" or "BUSY"
   end
   if not C.Adapter:Ready("collector") then return false,"Аукцион занят поиском или другой операцией. Дождитесь её завершения","BUSY" end
   return true,scanner
 end
 function M:StartManual()
-  return self:Start(true)
+  if self.requested_at or self.packing or C.Adapter.fullScan then
+    if self.requested_at or self.packing then self.manualFlight=true end
+    self:Notice("Полный скан уже идёт; повторный запрос не нужен");return true
+  end
+  self.manualRequested=true;self.manualRetryAt=nil
+  if self:Start(true) then return true end
+  return false,self.message
 end
 function M:Start(manual)
   manual=manual==true
   local ok,scanner,code=self:Available(manual)
-  if not ok then self:Notice(scanner);if C.CollectorStatus then C.CollectorStatus:Set(code,scanner) end; return false,scanner end
+  if not ok then
+    if self.manualRequested then scanner="Скан поставлен в очередь: " .. scanner;code="SCAN_QUEUED" end
+    self:Notice(scanner)
+    if C.CollectorStatus then C.CollectorStatus:Set(code,scanner) end
+    return false,scanner
+  end
+  -- Prepared tickets are reversible. Sent financial operations were excluded by Available.
+  if C.Trading then C.Trading.action=nil;C.Trading.prices={};C.Trading.urgentSearch=nil end
   local previousNext=C.db.collector.next_at
   self.requested_at=C:Now()
   self.emptyResponse=nil
@@ -191,6 +207,7 @@ function M:Start(manual)
   self.auction_context=C.AuctionContext:Snapshot()
   C.db.collector.next_at=C:Now()+self.interval
   self.ownRequest=true
+  self.manualFlight=manual
   self.requestObserved=false
   local sending=C.Adapter.sending;C.Adapter.sending=true
   local success,reason=pcall(scanner.InitiateScan,scanner)
@@ -199,13 +216,19 @@ function M:Start(manual)
   if manual and not self.requestObserved then
     C.db.collector.next_at=previousNext
   end
-  if not success then self.requested_at=nil;self:Notice("Ошибка Auctionator: " .. tostring(reason));self:Failed("SCAN_FAILED",tostring(reason)); return false,reason end
+  if not success then
+    self.requested_at=nil;self.manualFlight=nil;self.manualRetryAt=GetTime()+5
+    self:Notice("Ошибка Auctionator: " .. tostring(reason));self:Failed("SCAN_FAILED",tostring(reason));return false,reason
+  end
   if manual and not self.requestObserved then
     self.requested_at=nil
-    local detail="Auctionator не отправил полный запрос: разрешение изменилось или аукцион занят. Повторите позже"
-    self:Notice(detail);if C.CollectorStatus then C.CollectorStatus:Set("SCAN_REJECTED",detail) end
+    self.manualFlight=nil
+    local detail="Auctionator не отправил полный запрос: дождусь разрешения и повторю автоматически"
+    self.manualRetryAt=GetTime()+5
+    self:Notice(detail);if C.CollectorStatus then C.CollectorStatus:Set("SCAN_QUEUED",detail) end
     return false,detail
   end
+  self.manualRequested=nil;self.manualRetryAt=nil
   self:Notice("Общий массовый запрос Auctionator / Cennik отправлен")
   return true
 end
@@ -350,6 +373,10 @@ function M:Finish()
   C.db.collector.last_scan={scan_id=scan.scan_id,full=scan.full,count=scan.count,reported_count=scan.reported_count,error=scan.error,
     code=not scan.full and C.CollectorStatus.db.current.code or nil}
   self.packing=nil; self.requested_at=nil
+  if self.manualFlight and not scan.full then
+    self.manualRequested=true;self.manualRetryAt=GetTime()+math.max(5,(C.db.collector.next_at or C:Now())-C:Now())
+  end
+  self.manualFlight=nil
   self.cacheOwner=nil;self.cacheRows=nil;self.response_received_at=nil;self.expected_count=nil
   self.emptyResponse=nil
   self:Notice((scan.full and "Полный снимок готов: " or "НЕПОЛНЫЙ снимок: ") .. scan.count .. " / " .. scan.reported_count .. " строк. " ..
@@ -407,7 +434,9 @@ function M:Tick(elapsed)
       C.CollectorStatus:Set(self.response_received_at and "AUCTIONATOR_PROCESSING" or self.requestCode or "REQUESTED",self.response_received_at and string.format("Сервер ответил; Auctionator обрабатывает %d строк: %d сек. Не закрывайте аукцион",self.expected_count or 0,waited) or string.format("Ожидаем ответ сервера: %d / %d сек. Не закрывайте аукцион и не делайте /reload",waited,self.responseTimeout))
     end
   end
-  if C.db.collector.enabled and not (C.CollectorStatus and C.CollectorStatus.db and C.CollectorStatus.db.paused) and not self.requested_at then
+  if self.manualRequested and not self.requested_at and not self.packing then
+    if GetTime()>=(self.manualRetryAt or 0) then self:Start(true) end
+  elseif C.db.collector.enabled and not self.requested_at then
     if C.Adapter:Open() and not self.openedAt then self.openedAt=GetTime() end
     local available,reason,code=self:Available()
     if C.Adapter:Open() and GetTime()-(self.openedAt or GetTime())<3 then

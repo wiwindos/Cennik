@@ -79,7 +79,7 @@ def main():
         manifest = json.loads((agent.root / "manifest.json").read_text("utf-8"))
         assert len(manifest["clients"]) == 1
         installed = game / "Interface/AddOns/CennikAddon"
-        assert '## Version: 0.37.0' in (installed / 'CennikAddon.toc').read_text('utf-8')
+        assert '## Version: 0.72.0' in (installed / 'CennikAddon.toc').read_text('utf-8')
         assert 'function C:TryInitialize()' in (installed / 'Core.lua').read_text('utf-8')
         assert manifest["clients"][0]["role"] == "auctioneer"
         parsed = Parser((game / "Interface/AddOns/CennikAddon/ImportedData.lua").read_text("utf-8"))

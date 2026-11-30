@@ -215,7 +215,7 @@ class CollectorWindow:
             row=16, column=0, sticky="w", pady=(14, 0)
         )
         if worker:
-            ttk.Button(frame, text="Авто-/reload и NPC…", command=self.cycle_dialog).grid(
+            ttk.Button(frame, text="Игровое окно / торговля…", command=self.cycle_dialog).grid(
                 row=17, column=0, sticky="e", pady=(8, 0)
             )
             ttk.Button(frame, text="Прыжок / Space…", command=self.idle_dialog).grid(
@@ -271,18 +271,26 @@ class CollectorWindow:
             messagebox.showerror('Сбор и снайпер', str(error), parent=self.root)
             return
         dialog = tk.Toplevel(self.root)
-        dialog.title('Cennik: автоматический /reload и NPC')
-        dialog.geometry('740x690')
-        frame = ttk.Frame(dialog, padding=18)
-        frame.pack(fill='both', expand=True)
-        ttk.Label(frame, text='Дополнительно: автоматические /reload и открытие NPC в выбранном окне.\n'
-            'Обычная передача данных всех аккаунтов работает без этого режима. Покупки подтверждает игрок.',
+        dialog.title('Cennik: игровое окно и торговля')
+        dialog.geometry('740x750')
+        canvas = tk.Canvas(dialog, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(dialog, orient='vertical', command=canvas.yview)
+        scrollbar.pack(side='right', fill='y')
+        canvas.pack(side='left', fill='both', expand=True)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        frame = ttk.Frame(canvas, padding=18)
+        content = canvas.create_window((0, 0), window=frame, anchor='nw')
+        frame.bind('<Configure>', lambda _: canvas.configure(scrollregion=canvas.bbox('all')))
+        canvas.bind('<Configure>', lambda event: canvas.itemconfigure(content, width=event.width))
+        ttk.Label(frame, text='Один раз выберите окно WoW и подключите торговлю.\n'
+            'После этого создавайте цели и нажимайте «Запустить» в игре. Worker обслуживает только выбранное окно.',
             wraplength=650, justify='left').pack(anchor='w', pady=(0,10))
         window = WindowPicker(frame, backend, game_root, helper.settings.get('target'))
         window.pack(fill='x')
         auto_sniper = tk.BooleanVar(value=helper.settings.get('auto_sniper',False))
-        ttk.Label(frame,text='При запуске режима автоскан включится у текущего персонажа.').pack(anchor='w',pady=(12,4))
-        ttk.Checkbutton(frame,text='Также искать по общему списку целей снайпера',variable=auto_sniper).pack(anchor='w')
+        trade_key = tk.StringVar(value=helper.settings.get('trade_key','F7'))
+        modes={'auto':'Автоматически','foreground':'Системный ввод · активное окно','background':'Фоновые сообщения · неактивное окно'}
+        input_mode = tk.StringVar(value='Автоматически')
         reload_key = tk.StringVar(value=helper.settings.get('reload_key','F8'))
         interact_key = tk.StringVar(value=helper.settings.get('interact_key','F9'))
         minutes = tk.StringVar(value=str(helper.settings.get('minutes',15)))
@@ -297,14 +305,17 @@ class CollectorWindow:
         settings_button.pack(anchor='w',pady=8)
         for i,(label,value,choices) in enumerate([
             ('Клавиша макроса /reload',reload_key,KEYS),('Клавиша взаимодействия с NPC',interact_key,KEYS),
+            ('Торговая клавиша (аддон привязывает сам)',trade_key,KEYS),
+            ('Способ ввода',input_mode,tuple(modes.values())),
             ('Сохранение без нового скана, минут',minutes,None),('Ожидание открытия NPC, секунд',delay,None)]):
             ttk.Label(advanced,text=label).grid(row=i,column=0,sticky='w',pady=2)
-            widget=ttk.Combobox(advanced,state='readonly',values=choices,textvariable=value,width=10) if choices else ttk.Entry(advanced,textvariable=value,width=12)
+            widget=ttk.Combobox(advanced,state='readonly',values=choices,textvariable=value,width=36 if value is input_mode else 10) if choices else ttk.Entry(advanced,textvariable=value,width=12)
             widget.grid(row=i,column=1,padx=10)
+        ttk.Checkbutton(advanced,text='Мониторить прежний общий список снайпера',variable=auto_sniper).grid(row=6,column=0,columnspan=2,sticky='w',pady=5)
         result = tk.StringVar(value=helper.message)
         ttk.Label(frame,textvariable=result,wraplength=650,justify='left').pack(anchor='w',pady=10)
-        ttk.Label(frame,text='Стойте рядом с подтверждённым аукционистом. Окно может быть неактивным,\n'
-            'но должно оставаться видимым; верхний левый угол не перекрывайте.\n'
+        ttk.Label(frame,text='Оставьте WoW видимым и стойте рядом с аукционистом. Можно переключаться между окнами.\n'
+            'Способ ввода выбирается автоматически; индикатор в верхнем левом углу не перекрывайте.\n'
             'После первого запуска настроек выполните /reload один раз для загрузки режима.',
             wraplength=650,justify='left').pack(anchor='w',pady=5)
         buttons=ttk.Frame(frame)
@@ -315,14 +326,19 @@ class CollectorWindow:
                     raise ValueError('Сервер ещё не поддерживает сбор с любого персонажа. Обновите сервер.')
                 parameters=dict(target=window.selected(),game_root=game_root,enabled=True,any_character=True,
                     auto_sniper=auto_sniper.get(),reload_key=reload_key.get(),interact_key=interact_key.get(),
+                    auto_trade=True,trade_key=trade_key.get(),
+                    input_mode=next(key for key,label in modes.items() if label==input_mode.get()),
                     minutes=int(minutes.get()),delay=int(delay.get()))
                 def commit():
                     with self.agent.lock:
+                        old_revision=helper.settings.get('start_revision')
                         helper.configure(**parameters)
                         self.agent.pause(False)
                         self.agent.write_import()
                         self.agent.wake.set()
-                    return 'Режим запущен. Один /reload загрузит настройки в игру; затем всё автоматически.'
+                    if old_revision==helper.settings.get('start_revision'):
+                        return 'Окно уже подключено. Текущие действия сохранены; /reload не требуется.'
+                    return 'Окно подключено. Выполните /reload; затем запускайте цели кнопкой «Запустить» в игре.'
                 pending=self.pool.submit(commit)
                 start_button.configure(state='disabled')
                 result.set('Сохраняем настройки…')
@@ -347,9 +363,9 @@ class CollectorWindow:
         def resume():
             helper.reset()
             result.set('Проверка текущего окна возобновлена')
-        start_button=ttk.Button(buttons,text='Запустить',command=apply)
+        start_button=ttk.Button(buttons,text='Подключить торговлю',command=apply)
         start_button.pack(side='left')
-        ttk.Button(buttons,text='Остановить',command=stop).pack(side='left',padx=8)
+        ttk.Button(buttons,text='Отключить окно',command=stop).pack(side='left',padx=8)
         ttk.Button(buttons,text='Продолжить после ошибки',command=resume).pack(side='left')
 
     def idle_dialog(self):

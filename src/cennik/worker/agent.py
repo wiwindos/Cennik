@@ -2,16 +2,17 @@
 from __future__ import annotations
 
 import hashlib
-from collections import OrderedDict
 import json
 import threading
 import time
+from collections import OrderedDict
 from pathlib import Path
 
 import httpx
 from pydantic import Field
 
 from ahledger.util import atomic_json, atomic_write
+from cennik.addon.catalog_names import with_item_names
 from cennik.addon.limits import MAX_EXCHANGE_BYTES, MAX_SAVED_BYTES, MAX_SAVED_TOKENS
 from cennik.addon.lua_data import Parser, lua_literal, read_saved_variables
 from cennik.collector.agent import CollectorAgent, addon_source, game_directory
@@ -21,13 +22,14 @@ from cennik.core.models import Model
 from cennik.markets import MarketBinding, equivalent_realms, neutral_market
 from cennik.workspace.install import install_addon
 
+from .ah_diagnostics import AuctionDiagnostics
 from .automation import AuctionCycle, character_key
 from .idle import IdleProbe
 
 FIELDS = {"device_id", "binding", "events", "market_scans", "npc_quotes", "collector_status", "server_binding",
     "collector_npc", "collector_recipes", "collector_transforms", "auctioneer_proposals", "sniper", "bulk_checks", "accounting", "production"}
 
-VERSION = "0.8.2"
+VERSION = "0.9.67"
 
 
 def scoped_saved(saved, market, realm, faction, binding=None):
@@ -125,6 +127,7 @@ class WorkerAgent(CollectorAgent):
         self.route_exchange_at = {}
         self.active_sources = set()
         self.snapshot_cache = OrderedDict()
+        self.ah_diagnostics = AuctionDiagnostics(root)
         self.pending_summary = {}
         self.queue_phase = ""
         self.file_errors = {}
@@ -142,6 +145,7 @@ class WorkerAgent(CollectorAgent):
         after = path.stat()
         if (after.st_size, after.st_mtime_ns) != stamp:
             return None
+        self.ah_diagnostics.capture(path.parents[1].name, data.get('ah_diagnostics'), stamp)
         if stamp[0] <= 64_000_000:
             self.snapshot_cache[key] = (stamp, data)
             while len(self.snapshot_cache) > 8 or sum(v[0][0] for v in self.snapshot_cache.values()) > 64_000_000:
@@ -152,6 +156,13 @@ class WorkerAgent(CollectorAgent):
         if not self.settings.get('game_root'):
             return
         self.cycle_tick()
+        status = {"message": self.cycle.message, "phase": self.cycle.state.get('phase'),
+                  "error_code": self.cycle.error_code or self.worker_error_code,
+                  "network_error": self.worker_error, "queue": self.queue_phase,
+                  "client_id": self.current_route_id}
+        if status != getattr(self,'control_status',None):
+            self.control_status = status
+            atomic_json(self.root/'auction-cycle-status.json', {**status,'at':int(time.time())})
         self.idle.tick(paused=self.settings['paused'] or (
             self.cycle.settings.get('enabled', False) and not self.cycle.allow_idle))
 
@@ -163,7 +174,7 @@ class WorkerAgent(CollectorAgent):
                     self.errors.pop('auction_cycle', None)
                 except Exception:
                     self.errors['auction_cycle'] = 'Не удалось проверить автоцикл; скопируйте отчёт поддержки'
-                self.stop.wait(1)
+                self.stop.wait(.02 if self.cycle.settings.get('auto_trade') else 1)
         self.control_thread = threading.Thread(target=control_loop, name='worker-auction-cycle', daemon=True)
         self.control_thread.start()
         super().start()
@@ -340,6 +351,16 @@ class WorkerAgent(CollectorAgent):
             stamp = before.st_size, before.st_mtime_ns
             if self.seen.get(str(path)) == stamp:
                 continue
+            acknowledged = next((route for route in self.manifest['clients']
+                if route.get('account')==path.parents[1].name
+                and self.read('state-'+route['id']+'.json',{}).get('stamp')==list(stamp)),None)
+            if acknowledged:
+                # The exact file revision was fully acknowledged after writing
+                # its import. Do not parse large unchanged saves on every restart.
+                self.seen[str(path)]=stamp
+                self.active_sources.add(str(path))
+                self.snapshot_sources[acknowledged['id']]=str(path)
+                continue
             previous = self.quiet.get(str(path))
             if not previous or previous[0] != stamp:
                 self.quiet[str(path)] = stamp, time.monotonic()
@@ -455,7 +476,7 @@ class WorkerAgent(CollectorAgent):
             catalog=payload.pop('sniper_catalog',None)
             priority=2 if route['id']==self.current_route_id else 1
             if catalog and priority>catalog_priority:
-                shared['sniper_catalog']=catalog
+                shared['sniper_catalog']=with_item_names(catalog)
                 catalog_priority=priority
             if self.manifest.get('auctioneer_registry') is not None:
                 payload['auctioneer_registry'] = self.manifest['auctioneer_registry']
@@ -642,6 +663,7 @@ class WorkerAgent(CollectorAgent):
             "error": self.worker_error, "details": self.error_details, "scan_progress": self.scan_progress,
             "queue_phase":self.queue_phase,"file_errors":self.file_errors,"last_scan_success":self.last_scan_success,
             "auction_cycle": self.cycle.report(),
+            "auction_requests": self.ah_diagnostics.report(),
             "isolated_foreign_scans": sum(1 for _ in (self.root / "quarantine").glob("*.json"))}, ensure_ascii=False, indent=2)
 
     def cycle_tick(self):
@@ -650,18 +672,14 @@ class WorkerAgent(CollectorAgent):
         if self.cycle.settings.get('enabled') and self.cycle.settings.get('any_character'):
             engine = self.cycle.engine()
             target = self.cycle.settings.get('target')
-            windows = engine.windows(self.settings['game_root'])
-            from .idle import selected_window
-            if selected_window(target, windows) is None and len(windows)==1:
-                self.cycle.settings['target'] = windows[0]
-                atomic_json(self.cycle.path,self.cycle.settings)
-                target=windows[0]
             if target and engine.ready(target):
                 signal=engine.signal(target,self.cycle.settings['token'])
             matches=[r for r in (self.manifest or {}).get('clients',[]) if signal and signal.character==character_key(r['realm'],r['character'])]
             route=matches[0] if len(matches)==1 else None
-            self.current_route_id=route['id'] if route else None
+            if signal:
+                self.current_route_id=route['id'] if route else None
         stamp, delivered = None, False
+        delivery_reason = 'route_not_found'
         if route:
             path = Path(self.snapshot_sources.get(route["id"], str(Path(self.settings["game_root"]) / "WTF/Account" / route["account"] / "SavedVariables/CennikAddon.lua")))
             if path.exists():
@@ -670,21 +688,34 @@ class WorkerAgent(CollectorAgent):
                 previous = self.read("state-"+route["id"]+".json", {})
                 pending=self.read('requests/'+route['id']+'.json',{})
                 delivered = previous.get("stamp") == list(stamp) and pending.get('saved') is None
+                delivery_reason = ('current_save_unacknowledged' if previous.get('stamp') != list(stamp)
+                                   else 'current_saved_payload_pending' if pending.get('saved') is not None else None)
                 if (self.cycle.settings.get('enabled') and not self.settings['paused']
                     and previous.get('stamp')!=list(stamp) and not self.worker_error):
                     # A newly saved file should not wait for the normal eight-second poll.
                     self.next_tick=0
                     self.client.next_attempt=0
                     self.wake.set()
-        # Observe local reload completion even during a server outage. Network
-        # failure blocks new inputs through the delivery gate, not observation.
-        delivered = delivered and not bool(self.worker_error or self.errors or self.pairing)
-        if delivered and self.cycle.settings.get('any_character'):
-            for source in self.active_sources.copy():
-                path=Path(source)
-                if path.exists():
-                    info=path.stat()
-                    if self.seen.get(source)!=(info.st_size,info.st_mtime_ns):
-                        delivered=False
-                        break
-        self.cycle.tick(paused=self.settings["paused"], route=route, stamp=stamp, delivered=delivered, observed_signal=signal)
+            else:
+                delivery_reason = 'current_save_missing'
+        # An already acknowledged local save stays valid during an outage.
+        # Established trading sessions may also keep working while a newer save
+        # waits in the upload queue; AuctionCycle checks the exact live identity.
+        if self.errors or self.pairing:
+            delivered = False
+            delivery_reason = 'processing_error' if self.errors else 'pairing_pending'
+        elif self.worker_error:
+            status = self.error_details.get('http_status')
+            temporary = self.worker_error_code == 'SERVER_UNREACHABLE' or (
+                self.worker_error_code == 'PRIVATE_HTTP_ERROR'
+                and isinstance(status, int) and (status in {408, 429} or 500 <= status <= 599)
+            )
+            if not temporary:
+                delivered = False
+                delivery_reason = 'worker_rejected'
+            elif not delivered:
+                delivery_reason = 'connection_error'
+        # Only the live character's addressed save and payload gate trade input.
+        # A changed save of another character must not starve this route's nonce.
+        self.cycle.tick(paused=self.settings["paused"], route=route, stamp=stamp, delivered=delivered,
+                        observed_signal=signal, delivery_reason=delivery_reason)

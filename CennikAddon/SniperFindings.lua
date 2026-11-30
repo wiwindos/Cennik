@@ -198,4 +198,5 @@ function S:AcceptRows(rule,rows,key)
   end
   if not self.selected and lot then self.selected=rule.definition.id end
   self:RenderOverlay()
+  if C.Trading and C.Trading.db then C.Trading:Tick(.05) end
 end

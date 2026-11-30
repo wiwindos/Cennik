@@ -24,6 +24,8 @@ def selected_window(target, windows):
 
 
 class WindowsGame:
+    key_hold_seconds = .08
+
     def __init__(self):
         import ctypes
         from ctypes import wintypes as w
@@ -145,14 +147,26 @@ class WindowsGame:
 
     def preview(self, target):
         from PIL import ImageGrab
+        self.preview_source = 'window'
         current = self.identity(target['hwnd'])
         if not same_window(target, current) or self.user.IsIconic(target['hwnd']):
             raise ValueError('Выбранное окно закрыто или свёрнуто. Выберите его заново.')
         previous = self.user.SetThreadDpiAwarenessContext(self.c.c_void_p(-4))
         try:
-            image = ImageGrab.grab(window=target['hwnd'], all_screens=True)
+            try:
+                image = ImageGrab.grab(window=target['hwnd'], all_screens=True)
+            except OSError:
+                image = None
+            if image is None or not image.getbbox():
+                # DirectX clients can return a black PrintWindow image. Use
+                # the current client rectangle, also used by the indicator reader.
+                if not same_window(target, self.identity(target['hwnd'])) or self.user.IsIconic(target['hwnd']):
+                    raise ValueError('Выбранное окно закрылось или свернулось. Разверните его и повторите просмотр.')
+                area = self.geometry(target['hwnd'])
+                image = ImageGrab.grab(bbox=(area['x'], area['y'], area['x']+area['width'], area['y']+area['height']), all_screens=True)
+                self.preview_source = 'visible'
             if not image.getbbox():
-                raise ValueError('Игра не отдаёт изображение этого окна. Используйте выбор окна мышью.')
+                raise ValueError('Не удалось получить изображение. Разверните WoW и повторите просмотр.')
             return image
         finally:
             if previous:
@@ -187,7 +201,7 @@ class WindowsGame:
         if not self.user.PostMessageW(hwnd, 0x100, virtual, code):
             raise OSError("Не удалось отправить клавишу")
         try:
-            time.sleep(0.08)
+            time.sleep(self.key_hold_seconds)
         finally:
             self.user.PostMessageW(hwnd, 0x101, virtual, code | (1 << 30) | (1 << 31))
 

@@ -67,7 +67,10 @@ function S:WatchWindowFocus()
           end
         end
       end
-      if target then S:FocusWindow(target) end
+      if target then
+        if target==AuctionHouseFrame and C.Trading then C.Trading:Yield("Нажатие в аукционе",true) end
+        S:FocusWindow(target)
+      end
     end)
   end
   if AuctionHouseFrame then self:RegisterWindow(AuctionHouseFrame,true) end
@@ -122,8 +125,10 @@ function S:PanelSize(width,height)
   return screenWidth>0 and math.min(width,screenWidth-32) or width,
     screenHeight>0 and math.min(height,screenHeight-40) or height
 end
-function S:ClosePopups(all)
-  for p in pairs(self.popupFrames or {}) do if all or p~=self.overlay then p:Hide() end end
+function S:ClosePopups(all,tabChange)
+  for p in pairs(self.popupFrames or {}) do
+    if (all or p~=self.overlay) and (all or not tabChange or not p.cennikKeepOnAuctionTab) then p:Hide() end
+  end
 end
 function S:WatchAuctionTabs()
   self:WatchWindowFocus()
@@ -132,7 +137,7 @@ function S:WatchAuctionTabs()
     if lib and lib.SetSelected then
       hooksecurefunc(lib,"SetSelected",function(_,id)
         if C.MarketCollector and C.MarketCollector.ownRequest then return end
-        S:ClosePopups(); S.foreignTab=id~="Cennik"
+        S:ClosePopups(false,true); S.foreignTab=id~="Cennik"
         if S.foreignTab then S:HoldForManualSearch("Открыта другая вкладка аукциона","tab") end
       end)
       self.libTabHook=true
@@ -141,7 +146,7 @@ function S:WatchAuctionTabs()
   if not self.nativeTabHook and AuctionHouseFrame and AuctionHouseFrame.SetDisplayMode then
     local function selected(_,mode)
       if C.MarketCollector and C.MarketCollector.ownRequest then return end
-      S:ClosePopups()
+      S:ClosePopups(false,true)
       -- LibAHTab calls SetDisplayMode({}) while selecting an addon tab.
       if (type(mode)=="table" or type(mode)=="string") and #mode>0 then
         S.foreignTab=true; S:HoldForManualSearch("Открыта обычная вкладка аукциона","tab")
@@ -286,15 +291,7 @@ function S:ShowTransfer()
   self:OpenWindow(p)
 end
 function S:ShowReconcile()
-  local pending=C.db.pending; if not pending or not pending.sniper or pending.stage~="unknown" then return end
-  local p=panel(450,245)
-  text(p,"Сначала проверьте почту, сумки и историю покупки.\nПодтверждайте фактически полученное количество и стоимость.",18,-20,410)
-  text(p,"Количество",18,-80,180); text(p,"Стоимость, медь",220,-80,190)
-  local quantity=input(p,pending.quantity,22,-105,160); local cost=input(p,pending.cost,225,-105,180)
-  button(p,"Куплено",18,-155,125,function() if S:Reconcile(true,tonumber(quantity:GetText()),tonumber(cost:GetText())) then p:Hide() end end)
-  button(p,"Не куплено",155,-155,135,function() S:Reconcile(false); p:Hide() end)
-  button(p,"Закрыть",300,-155,130,function() p:Hide() end)
-  self:OpenWindow(p)
+  if C.db.pending and C.db.pending.sniper and C.db.pending.stage=="unknown" then self:PurchaseUnknown("Результат покупки неизвестен") end
 end
 function S:ShowHistory()
   local p=panel(565,420)

@@ -1,6 +1,6 @@
 ## Interface: 16001, 38000, 120100, 50504
 ## Title: Cennik
-## Version: 0.37.0
+## Version: 0.74.22
 ## Notes: Аналитика, сканы рынка и снайпер Cennik через Auctionator
 ## Dependencies: Auctionator
 ## SavedVariables: CennikAddonDB
@@ -20,6 +20,9 @@ Sniper.lua
 SniperFindings.lua
 SniperCatalog.lua
 SniperPurchase.lua
+Trading.lua
+TradingMarket.lua
+TradingCrawler.lua
 Bulk.lua
 Accounting.lua
 AccountingCapture.lua
@@ -35,3 +38,5 @@ UI\Collector.lua
 UI\Sniper.lua
 UI\SniperCatalog.lua
 UI\SniperOverlay.lua
+UI\Trading.lua
+UI\TradingCrawler.lua

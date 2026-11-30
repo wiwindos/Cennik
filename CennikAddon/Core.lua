@@ -1,6 +1,6 @@
 local _, C = ...
 _G.Cennik = C
-C.VERSION = "0.37.0"
+C.VERSION = "0.74.22"
 C.MAX_INTEGER = 9007199254740991
 local function identityText(value)
   return type(value)=="string" and value:match("%S") and value or nil
@@ -252,6 +252,7 @@ function C:Initialize()
   if self.CollectorStatus then self.CollectorStatus:Initialize() end
   if self.MarketCollector then self.MarketCollector:Initialize() end
   if self.Sniper and not self.collectorOnly then self.Sniper:Initialize() end
+  if self.Trading and not self.collectorOnly then self.Trading:Initialize() end
   if self.Bulk and not self.collectorOnly then self.Bulk:Initialize() end
   if self.Accounting then self.Accounting:Initialize() end
   if self.Production and not self.collectorOnly then self.Production:Initialize() end
@@ -299,10 +300,19 @@ SlashCmdList.CENNIK = function(message)
     else C.CollectorUI:Show(message=="diagnostics" or message=="диагностика") end
     return
   end
+  if message=="settings" or message=="настройки" then C.Trading:ShowSettingsTransfer();return end
   if message=="role" or message=="роль" then C.CharacterRole:Show();return end
   if message=="collector" or message=="сбор" then C.CollectorUI:Show();return end
   if message=="diagnostics" or message=="диагностика" then C.CollectorUI:Show(true);return end
   if message=="production" or message=="производство" then C.Production:Show();return end
+  if message=="crawler" or message=="краулер" then
+    if C.Adapter:Open() then C.Trading:Show("crawler") else print("Cennik: откройте аукцион") end
+    return
+  end
+  if message=="trade" or message=="торговля" or message=="trap" or message=="sell" then
+    if C.Adapter:Open() then C.Trading:Show(message) else print("Cennik: откройте аукцион") end
+    return
+  end
   if message=="professions" or message=="профессии" then C.Professions:Capture();return end
   if market then
     local ok, reason = C:BindMarket(market)

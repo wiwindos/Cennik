@@ -1,0 +1,50 @@
+Runecloth;0,0505
+Mageweave Cloth;0.0485
+Heavy Leather;0.0300
+Thick Leather;0.0940
+Heavy Stone;0.0366
+Rugged Leather;0.1821
+Mithril Ore;0.0997
+Mithril Bar;0.1098
+Thorium Ore;0.1599
+Dreamfoil;0.1950
+Mountain Silversage;0.1260
+Stranglekelp;0.0315
+Peacebloom;0.0385
+Swiftthistle;0.1100
+Bolt of Silk Cloth;0.0880
+Silver Bar;0.0635
+Vision Dust;0.0708
+Liferoot;0.0450
+Thorium Bar;0.1680
+Fadeleaf;0.0700
+Dark Iron Ore;0.1202
+Grave Moss;0.0350
+Khadgar's Whisker;0.0678
+Raptor Flesh;0.0321
+Dream Dust;0.1722
+Tiger Meat;0.0667
+Steel Bar;0.0832
+Soul Dust;0.0459
+Goldthorn;0.0700
+Plaguebloom;0.2594
+Raw Whitescale Salmon;0.0399
+Bolt of Mageweave;0.2490
+Blindweed;0.1490
+Turtle Scale;0.0704
+Mystery Meat;0.0351
+Gromsblood;0.2530
+Free Action Potion;0.1257
+Purple Lotus;0.0657
+Darkclaw Lobster;0.0400
+Bolt of Runecloth;0.2898
+Raw Sunscale Salmon;0.0400
+Firebloom;0.1210
+Golden Sansam;0.1359
+Gold Bar;0.1234
+Sungrass;0.1650
+Truesilver Ore;0.1240
+Dense Sharpening Stone;0.0435
+Gold Ore;0.1109
+Silver Ore;0.0878
+Cured Medium Hide;0.0875
