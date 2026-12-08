@@ -5,15 +5,19 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime,UTC
+from datetime import UTC, datetime
 from pathlib import Path
-from uuid import uuid4
 from typing import Annotated
+from uuid import uuid4
 
 from pydantic import Field
+
 from ahledger.util import atomic_json
-from cennik.core.models import Model,Opportunity,Run
-from cennik.core.calculation import HEAVY,config_key
+from cennik.core.calculation import HEAVY, config_key
+from cennik.core.models import Model, Opportunity, Run
+
+from .extended_snapshot import select_data
+
 
 class ExtendedRequest(Model):
     profession:str=Field(default='',max_length=80)
@@ -73,16 +77,19 @@ class ExtendedAnalytics:
             with w.provider(w.market.path,w.market_key,run.as_of,**({'data_as_of':now} if run.development_mode else {})) as p:
                 prices=p.current_prices();items=p.items();recipes=p.recipes();quality=p.quality()
                 if not any(v.min_copper and v.min_copper>0 for v in prices.values()):raise ValueError('Нужны цены рынка перед расширенным расчётом')
-                quality['metadata']=[{k:r.get(k) for k in ('dataset','item_id','status','warnings','gaps')} for r in quality.get('metadata',[])]
-                sales=p.sales_history(config.craft_sales_window_days) if config.craft_sales_window_days else {}
+                sales=p.sales_history(config.craft_sales_window_days) if (config.craft_liquidity_enabled
+                    and config.craft_liquidity_source == 'history' and config.craft_sales_window_days) else {}
+                selected=select_data(recipes,prices,items,w.analytics.disenchant.snapshot(),quality,sales,request.model_dump())
                 data={'market':w.market_key,'as_of':run.as_of.isoformat(),'run':run.model_dump(mode='json'),
                     'selection':request.model_dump(),'strategies':sorted(HEAVY.intersection(config.enabled_strategies)),
-                    'prices':{i:v.model_dump(mode='json') for i,v in prices.items()},
-                    'items':{i:v.model_dump(mode='json') for i,v in items.items()},
-                    'recipes':[r.model_dump(mode='json') for r in recipes],'quality':quality,
-                    'sales_history':{i:[v.model_dump(mode='json') for v in values] for i,values in sales.items()},
-                    'rules':w.analytics.disenchant.snapshot().model_dump(mode='json')}
+                    'prices':{i:v.model_dump(mode='json') for i,v in selected['prices'].items()},
+                    'items':{i:v.model_dump(mode='json') for i,v in selected['items'].items()},
+                    'recipes':[r.model_dump(mode='json') for r in selected['recipes']],'quality':selected['quality'],
+                    'sales_history':{i:[v.model_dump(mode='json') for v in values] for i,values in selected['sales'].items()},
+                    'rules':selected['rules'].model_dump(mode='json'),'rules_metadata':selected['rules_metadata']}
+        self.update(snapshot_stats=selected['stats'])
         path=self.root/'input.json';atomic_json(path,data)
+        self.update(snapshot_bytes=path.stat().st_size)
         if path.stat().st_size>48_000_000:raise ValueError('Срез превышает 48 МБ. Уменьшите период статистики продаж.')
         return run
     @staticmethod
@@ -119,20 +126,40 @@ class ExtendedAnalytics:
             if self.stop.is_set():raise RuntimeError('Расчёт прерван остановкой сервера')
             self.update(state='running',message='Идёт расширенная аналитика. Можно работать в других разделах.')
             atomic_json(self.root/'progress.json',{})
+            atomic_json(self.root/'ready.json',{})
             with (self.root/'worker.log').open('wb') as log:
                 self.process=subprocess.Popen([sys.executable,'-m','cennik.workspace.extended_worker',
                     '--snapshot',str(self.root/'input.json'),'--output',str(self.root/'result.json'),
-                    '--progress',str(self.root/'progress.json')],stdout=log,stderr=subprocess.STDOUT,
+                    '--progress',str(self.root/'progress.json'),'--ready',str(self.root/'ready.json'),'--token',run.run_id],stdout=log,stderr=subprocess.STDOUT,
                     creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
-                peak=0;started=time.monotonic()
+                peak=0;startup_peak=0;started=time.monotonic()
                 while self.process.poll() is None:
-                    rss=self.rss(self.process.pid);peak=max(peak,rss)
-                    problem='Расчёт остановлен: недостаточно свободной памяти. Прежние результаты сохранены.' if rss>self.memory_limit or self.memory_pressure() else 'Расчёт превысил лимит 20 минут' if time.monotonic()-started>1200 else 'Расчёт прерван остановкой сервера' if self.stop.is_set() else None
+                    progress=self.read(self.root/'progress.json',{})
+                    ready=progress.get('token')==run.run_id and type(progress.get('pid')) is int and progress['pid']>0
+                    worker_pid=progress['pid'] if ready else self.process.pid
+                    rss=self.rss(worker_pid)
+                    # A fork/exec startup sample can still include the parent's shared pages.
+                    # Start the per-process budget once the fresh interpreter identifies itself;
+                    # never suspend the container-wide guard or allow indefinite startup.
+                    enforce_rss=ready or time.monotonic()-started>=5
+                    if ready:peak=max(peak,rss)
+                    else:startup_peak=max(startup_peak,rss)
+                    pressure=self.memory_pressure()
+                    memory_reason='process_rss' if enforce_rss and rss>self.memory_limit else 'container_headroom' if pressure else None
+                    problem='Расчёт остановлен: недостаточно свободной памяти. Прежние результаты сохранены.' if memory_reason else 'Расчёт превысил лимит 20 минут' if time.monotonic()-started>1200 else 'Расчёт прерван остановкой сервера' if self.stop.is_set() else None
+                    if memory_reason:
+                        self.update(memory_stop_reason=memory_reason,peak_memory_bytes=peak,
+                            memory_limit_bytes=self.memory_limit,startup_peak_memory_bytes=startup_peak,
+                            process_ready=ready,worker_pid=worker_pid,worker_progress=progress)
+                        self.w.log.warning('Extended analytics memory stop: %s; process RSS=%s; limit=%s',
+                            memory_reason,rss,self.memory_limit)
                     if problem:
                         self.process.terminate()
                         try:self.process.wait(timeout=5)
                         except subprocess.TimeoutExpired:self.process.kill();self.process.wait(timeout=5)
                         raise RuntimeError(problem)
+                    if ready:
+                        atomic_json(self.root/'ready.json',{'token':run.run_id})
                     self.stop.wait(.25)
                 if self.process.returncode:
                     detail=self.read(self.root/'progress.json',{})
@@ -155,8 +182,8 @@ class ExtendedAnalytics:
                 'rejections':result['rejections'],'extended_seconds':result['elapsed_seconds']}
             self.w.store.begin(run,'extended-'+run.run_id)
             self.w.store.finish(run,rows)
-            self.update(state='completed',finished_at=time.time(),count=len(rows),peak_memory_bytes=peak,
-                message=f'Расширенная аналитика готова. Найдено: {len(rows)}.')
+            self.update(state='completed',finished_at=time.time(),count=len(rows),peak_memory_bytes=peak,startup_peak_memory_bytes=startup_peak,
+                message=f'Расширенная аналитика готова. Найдено: {len(rows)}.' + (' Другие рассчитанные профессии и предметы сохранены.' if request.profession or request.item_ids else ' Обновлён весь набор расширенных результатов.'))
         except Exception as error:
             self.w.log.exception('Extended analytics failed')
             self.update(state='interrupted' if self.stop.is_set() else 'failed',finished_at=time.time(),
@@ -165,6 +192,7 @@ class ExtendedAnalytics:
             self.process=None
             (self.root/'input.json').unlink(missing_ok=True)
             (self.root/'result.json').unlink(missing_ok=True)
+            (self.root/'ready.json').unlink(missing_ok=True)
     def close(self):
         self.stop.set()
         if self.thread:self.thread.join()

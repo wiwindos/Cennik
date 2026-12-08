@@ -20,7 +20,7 @@ function T:CaptureCardDraft()
   local p=self.panel
   if not p or p.changing or self.editMode=="snipe" or not p.goalID or not self.db.strategies[p.goalID] then return end
   local draft={kind=self.editMode,item_id=p.itemID or self.db.strategies[p.goalID].item_id,
-    unlimited=self.editMode=="trap" and p.unlimited:GetChecked()==true,smart=self.editMode=="trap" and p.smart:GetChecked()==true,smart_ladder=self.editMode=="trap" and p.ladder:GetChecked()==true,fast=p.form_fast,confirm_immediate=p.form_confirm,fields={},smart_options={},sell_options={}}
+    umo=self.editMode=="trap" and p.umo:GetChecked()==true,unlimited=self.editMode=="trap" and p.unlimited:GetChecked()==true,smart=self.editMode=="trap" and p.smart:GetChecked()==true,smart_ladder=self.editMode=="trap" and p.ladder:GetChecked()==true,fast=p.form_fast,confirm_immediate=p.form_confirm,fields={},smart_options={},sell_options={}}
   for _,key in ipairs(formKeys) do draft.fields[key]=p[key]:GetText() end
   for key in pairs(self.smartDefaults) do draft.smart_options[key]=p.smartInputs[key]:GetText() end
   for key in pairs(self.saleDefaults) do draft.sell_options[key]=p.saleInputs[key]:GetText() end
@@ -34,7 +34,7 @@ function T:CommitCardDraft(id)
   local gold,silver,copper=number(f.gold,true),number(f.silver,true),number(f.copper,true)
   if draft.smart then gold,silver,copper=0,0,0 end
   if not C:Integer(gold,true) or not C:Integer(silver,true) or not C:Integer(copper,true) or silver>99 or copper>99 then return false,"Проверьте цену карточки" end
-  local def={kind=draft.kind,item_id=item,price=gold*10000+silver*100+copper,smart=draft.smart,smart_ladder=draft.smart_ladder==true,smart_options={},
+  local def={umo=draft.umo==true,kind=draft.kind,item_id=item,price=gold*10000+silver*100+copper,smart=draft.smart,smart_ladder=draft.smart_ladder==true,smart_options={},
     unlimited=draft.unlimited==true,total=number(draft.kind=="sell" and f.total or f.quantity) or (draft.unlimited and 1000),keep=draft.kind=="sell" and 0 or number(f.keep),portion=number(f.portion),
     max_active=draft.kind=="sell" and 0 or tonumber(f.max_active),cooldown=number(draft.kind=="sell" and (f.sale_cooldown or f.cooldown) or f.cooldown),fast=draft.fast,confirm_immediate=draft.confirm_immediate,
     sell_options={}}
@@ -52,7 +52,7 @@ function T:CommitCardDraft(id)
   end
   for key in pairs(self.smartDefaults) do
     def.smart_options[key]=tonumber(draft.smart_options[key])
-    if draft.smart and not def.smart_options[key] then return false,"Проверьте числа в настройках карточки" end
+    if draft.kind=="trap" and not def.smart_options[key] then return false,"Проверьте числа в настройках карточки" end
   end
   local ok,result=self:SaveStrategy(def,id)
   if ok and self.panel and self.panel.goalID==id then self.panel.formError=false end
@@ -86,7 +86,7 @@ function T:ChooseMode(mode,id)
   for key,default in pairs(self.saleDefaults) do p.saleInputs[key]:SetText(default) end
   p.form_fast=true;p.form_confirm=true
   p.smart:SetChecked(false)
-  p.ladder:SetChecked(false)
+  p.ladder:SetChecked(false);p.umo:SetChecked(false)
   for key,default in pairs(self.smartDefaults) do p.smartInputs[key]:SetText(default) end
   if id then
     local row
@@ -104,7 +104,7 @@ function T:ChooseMode(mode,id)
       p.smart:SetChecked(row.smart==true)
       if row.fast~=nil then p.form_fast=row.fast end
       if row.confirm_immediate~=nil then p.form_confirm=row.confirm_immediate end
-      p.ladder:SetChecked(row.smart_ladder==true)
+      p.ladder:SetChecked(row.smart_ladder==true);p.umo:SetChecked(row.umo==true)
       for key,default in pairs(self.smartDefaults) do p.smartInputs[key]:SetText(row.smart_options and row.smart_options[key] or default) end
     end
   end
@@ -114,7 +114,7 @@ function T:ChooseMode(mode,id)
     for key,default in pairs(self.saleDefaults) do p.saleInputs[key]:SetText(draft.sell_options and draft.sell_options[key] or default) end
     p.itemID=draft.item_id or self.db.strategies[id] and self.db.strategies[id].item_id
     if draft.unlimited~=nil then p.unlimited:SetChecked(draft.unlimited==true) end
-    p.smart:SetChecked(draft.smart);p.ladder:SetChecked(draft.smart_ladder==true)
+    p.smart:SetChecked(draft.smart);p.ladder:SetChecked(draft.smart_ladder==true);p.umo:SetChecked(draft.umo==true)
     if draft.fast~=nil then p.form_fast=draft.fast end
     if draft.confirm_immediate~=nil then p.form_confirm=draft.confirm_immediate end
     for key in pairs(self.smartDefaults) do p.smartInputs[key]:SetText(draft.smart_options[key]) end
@@ -129,6 +129,7 @@ function T:FormSignature()
   fields[#fields+1]=p.unlimited:GetChecked() and "unlimited" or "finite"
   fields[#fields+1]=p.smart:GetChecked() and "smart" or "normal"
   fields[#fields+1]=p.ladder:GetChecked() and "ladder" or "direct"
+  fields[#fields+1]=p.umo:GetChecked() and "umo" or "standard"
   fields[#fields+1]=p.form_fast and "fast" or "normal";fields[#fields+1]=p.form_confirm and "immediate" or "worker"
   for _,key in ipairs({"discount","fast_count","pause_minutes","pause_factor","max_pause_minutes"}) do fields[#fields+1]=p.smartInputs[key]:GetText() end
   return table.concat(fields,"|")
@@ -167,7 +168,7 @@ function T:Submit(saveOnly)
   if smart then price=0 end
   local mode=self.editMode;local signature=self:FormSignature();local id=p.goalID
   local unlimited=mode=="trap" and p.unlimited:GetChecked()==true
-  local values={unlimited=unlimited,price=price,portion=value(p.portion),total=(mode=="sell" and value(p.total) or value(p.quantity)) or (unlimited and 1000),
+  local values={umo=mode=="trap" and p.umo:GetChecked()==true,unlimited=unlimited,price=price,portion=value(p.portion),total=(mode=="sell" and value(p.total) or value(p.quantity)) or (unlimited and 1000),
     keep=mode=="sell" and 0 or value(p.keep),max_active=mode=="sell" and 0 or value(p.max_active),cooldown=mode=="sell" and value(p.sale_cooldown) or value(p.cooldown),smart=smart,
     smart_ladder=p.ladder:GetChecked()==true,smart_options={}}
   values.sell_from_bags=mode=="sell" and values.total==0
@@ -181,7 +182,7 @@ function T:Submit(saveOnly)
   end
   for key in pairs(self.smartDefaults) do
     values.smart_options[key]=value(p.smartInputs[key])
-    if smart and not values.smart_options[key] then p.formError="Проверьте числа в настройках умной ловушки";self:Notice(p.formError);return end
+    if mode=="trap" and not values.smart_options[key] then p.formError="Проверьте числа в настройках ловушки";self:Notice(p.formError);return end
   end
   local function start(item)
     if signature~=T:FormSignature() then T:Notice("Форма изменилась. Нажмите «Запустить» снова");return end
@@ -304,6 +305,7 @@ function T:Show(mode)
       p.tabs[key]=S.MakeButton(p,names[key],18+(i-1)*112,-52,104,function() T:ChooseMode(key) end)
     end
     p.crawler=S.MakeButton(p,"Краулер",354,-52,104,function() T:ShowCrawler() end)
+    p.flow=S.MakeButton(p,"Цикл",466,-52,104,function() C.TradingFlow:Show() end)
     p.statistics=S.MakeButton(p,"Статистика",588,-52,132,function() T:ShowStats() end)
     p.editor=C.Fonts:CreateFrame("Frame",nil,p);p.editor:SetAllPoints(p)
     p.heading=S.MakeText(p.editor,"",18,-93,310)
@@ -322,7 +324,7 @@ function T:Show(mode)
       if p:IsShown() and p.item:HasFocus() then p.item:SetText(link);p.itemID=tonumber(link:match("item:(%d+)")) end
     end);self.linkHook=true end
     p.smart=C.Fonts:CreateFrame("CheckButton",nil,p.editor,"UICheckButtonTemplate");p.smart:SetSize(24,24);p.smart:SetPoint("TOPLEFT",18,-166)
-    p.smartLabel=S.MakeText(p.editor,"Умная цена",46,-173,190)
+    p.smartLabel=S.MakeText(p.editor,"Цена от рынка, %",46,-173,190)
     p.smart:SetScript("OnClick",function() T:SaveFormDraft() end)
     p.priceLabel=S.MakeText(p.editor,"",18,-207,310)
     p.gold=S.MakeInput(p.editor,0,18,-230,72);p.goldUnit=S.MakeText(p.editor,"з",94,-237,14)
@@ -363,9 +365,12 @@ function T:Show(mode)
     p.confirm=S.MakeButton(trap,"",0,-197,310,function() speed("confirm_immediate") end)
     trap.fast=p.fast;trap.confirm=p.confirm
     p.ladder=C.Fonts:CreateFrame("CheckButton",nil,trap,"UICheckButtonTemplate");p.ladder:SetPoint("TOPLEFT",0,-239);p.ladder:SetSize(24,24)
-    S.MakeText(trap,"Лесенка при скидке глубже 19%",28,-246,278)
+    S.MakeText(trap,"Лесенка до цены ловушки",28,-246,278)
     p.ladder:SetScript("OnClick",function() T:SaveFormDraft() end)
-    local n=S.MakeText(trap,"В круге — переход после серии. Выкуп по цене и резерву этой цели.",0,-279,310);n:SetHeight(28)
+    p.umo=C.Fonts:CreateFrame("CheckButton",nil,trap,"UICheckButtonTemplate");p.umo:SetPoint("TOPLEFT",0,-271);p.umo:SetSize(24,24)
+    S.MakeText(trap,"Умом · 2 с поиска без приманки",28,-278,278)
+    p.umo:SetScript("OnClick",function() T:SaveFormDraft() end)
+    local n=S.MakeText(trap,"Серия и паузы работают при любой цене.",0,-299,310);n:SetHeight(14)
     p.saleInputs={};for i,entry in ipairs({{"gap_percent","Подозрительный гэп, %"},{"analysis_seconds","Первичный анализ, с"},
       {"bait_wait_seconds","Проверка приманки, с"},{"drop_wait_seconds","Ожидание снижения, с"}}) do
       S.MakeText(p.groups.sell,entry[2],0,-14-(i-1)*42,220)

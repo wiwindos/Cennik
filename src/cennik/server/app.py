@@ -132,8 +132,8 @@ def create_server(root: Path, owner_key: str, *, public_origin="http://127.0.0.1
             if hub and hub.get("body_sha256") != hashlib.sha256(request._body).hexdigest():
                 return JSONResponse({"detail": "Подпись тела запроса хаба не совпадает"}, status_code=403)
         response = await call_next(request)
-        response.headers.update({"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
-            "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'"})
+        response.headers.update({"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"})
+        response.headers.setdefault("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'")
         return response
 
     @app.exception_handler(ValueError)

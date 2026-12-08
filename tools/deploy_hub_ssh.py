@@ -34,9 +34,10 @@ def connect():
     if known.exists():
         client.load_host_keys(str(known))
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    spec = importlib.util.spec_from_file_location(
-        "hub_proxy", ROOT / "funpayparsers/deploy/ssh_proxy.py"
-    )
+    proxy_path = ROOT / "funpayparsers/deploy/ssh_proxy.py"
+    if not proxy_path.exists():
+        proxy_path = ROOT.parent / "funpayparsers/deploy/ssh_proxy.py"
+    spec = importlib.util.spec_from_file_location("hub_proxy", proxy_path)
     proxy = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(proxy)
     connection, pending = proxy.connect("205.172.56.135", 2223)

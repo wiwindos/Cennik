@@ -1,19 +1,20 @@
-import json
-import time
 import threading
+import time
 from contextlib import nullcontext
-from datetime import datetime,UTC
 
 import pytest
 from fastapi.testclient import TestClient
-from test_workspace import workspace,scan
 from test_disenchant import Provider
-from test_result_retention import run as make_run,opportunity
+from test_result_retention import opportunity
+from test_result_retention import run as make_run
+from test_workspace import scan
+from test_workspace import workspace as workspace
 
-from cennik.core.models import AnalyticsConfig,AnalyticsSettings,Run
-from cennik.core.calculation import config_key,require_current
+from cennik.core.calculation import config_key, require_current
+from cennik.core.models import AnalyticsConfig, AnalyticsSettings
 from cennik.workspace.extended import ExtendedRequest
 from cennik.workspace.web import create_app
+
 
 def seed(w):
     config=AnalyticsConfig(enabled_strategies=['vendor_arbitrage','craft_graph','craft_disenchant'],
@@ -71,6 +72,19 @@ def test_memory_limit_keeps_previous_publication(workspace,monkeypatch):
     assert workspace.store.latest(workspace.market_key,published=True).run_id=='automatic'
     assert not (workspace.extended.root/'input.json').exists()
 
+def test_transient_startup_rss_is_not_counted_as_worker_heap(workspace,monkeypatch):
+    seed(workspace);monkeypatch.setattr(workspace,'provider',lambda *a,**k:nullcontext(Provider()))
+    real_rss=workspace.extended.rss
+    def rss(pid):
+        marker=workspace.extended.read(workspace.extended.root/'progress.json',{})
+        return real_rss(pid) if marker.get('pid')==pid else workspace.extended.memory_limit+1
+    monkeypatch.setattr(workspace.extended,'rss',rss)
+    workspace.extended.start(ExtendedRequest())
+    done=wait(workspace)
+    assert done['state']=='completed',done
+    assert done['peak_memory_bytes']<workspace.extended.memory_limit
+
+
 def test_empty_selection_does_not_remove_automatic_results(workspace,monkeypatch):
     seed(workspace);monkeypatch.setattr(workspace,'provider',lambda *a,**k:nullcontext(Provider()))
     workspace.extended.start(ExtendedRequest(profession='Tailoring',item_ids=[999999]))
@@ -118,7 +132,7 @@ def test_history_batch_and_scan_ack_only_schedule_one_light_calculation(workspac
 
 def test_concurrent_publications_keep_latest_light_and_extended(workspace,monkeypatch):
     from contextlib import contextmanager
-    from cennik.core.models import Opportunity
+
     old=seed(workspace);store=workspace.store
     light=old.model_copy(deep=True,update={'run_id':'next-light','generation':'new-data','diagnostics':{'calculation_scope':'light'}})
     heavy=old.model_copy(deep=True,update={'run_id':'next-extended','generation':'new-data','diagnostics':{'calculation_scope':'extended'}})

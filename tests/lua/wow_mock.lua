@@ -18,7 +18,9 @@ SlashCmdList={}
 function CreateFrame(kind,name,parent,template)
   local f={kind=kind,scripts={},events={},shown=true,parent=parent,points={}}
   table.insert(Game.frames,f)
-  local methods={SetScript=function(self,key,fn) self.scripts[key]=fn end, RegisterEvent=function(self,e) self.events[e]=true end,
+  local methods={SetAttribute=function(self,key,value) local attrs=rawget(self,"attributes") or {};self.attributes=attrs;attrs[key]=value end,
+    GetAttribute=function(self,key) local attrs=rawget(self,"attributes");return attrs and attrs[key] end,
+    SetScript=function(self,key,fn) self.scripts[key]=fn end, RegisterEvent=function(self,e) self.events[e]=true end,
     HookScript=function(self,key,fn)
       local original=self.scripts[key]
       self.scripts[key]=function(...) if original then original(...) end; fn(...) end

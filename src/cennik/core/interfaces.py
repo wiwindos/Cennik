@@ -34,6 +34,7 @@ class EvaluationContext:
     diagnostics: dict[str, dict[str, int]] = field(default_factory=dict)
     disenchant: DisenchantRules | None = None
     selection: dict = field(default_factory=dict)
+    disenchant_metadata: dict | None = None
 
     def reject(self, strategy: str, reason: str) -> None:
         counts = self.diagnostics.setdefault(strategy, {})

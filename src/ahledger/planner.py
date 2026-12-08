@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .config import API, RANGES, SITE, Settings
+from .config import API, CRAFTING_LIMIT, RANGES, SITE, Settings
 from .models import JobSpec
 from .parsers import Parsed
 from .storage import State
@@ -96,7 +96,7 @@ def plan(settings: Settings, state: State) -> dict[str, Any]:
                 JobSpec(
                     dataset="crafting",
                     url=f"{API}/v1/crafting/{market_id}",
-                    params={"profession": profession, "all": "1"},
+                    params={"profession": profession, "all": "1", "limit": str(CRAFTING_LIMIT)},
                     market=market_id,
                     priority=10,
                 )

@@ -30,6 +30,7 @@ function T:SaleConfig(def)
 end
 -- One fresh check or one confirmed post per card; repeat until all targets sell.
 function T:StartSaleQueue()
+  if C.TradingFlow and C.TradingFlow:Running() then return false,"Сначала остановите производственный цикл" end
   if self:CrawlerRunning() then return false,"Сначала остановите краулер" end
   if C.db.pending then return false,"Дождитесь результата текущей операции" end
   if self.search or C.Sniper.current then return false,"Дождитесь завершения текущего поиска" end
@@ -945,12 +946,123 @@ function T:StatsTotals(period,id)
   end end
   return result
 end
+-- Optional two-second pursuit after a confirmed sale of our own bait.
+-- Windows live only in this runtime; reload never replays an old sale receipt.
+function T:UmoWindow(s)
+  local w=s and self.umoWindows and self.umoWindows[s.id]
+  if not w then return end
+  if not s.umo or not s.enabled or not self.db.enabled or self:CrawlerRunning()
+    or self.db.rotation.running and self.db.rotation.current~=s.id
+    or w.context and not C.AuctionContext:Matches(w.context) then self.umoWindows[s.id]=nil;return end
+  local pending=C.db.pending;local action=self.action
+  local inFlight=pending and pending.umo_token==w.token and pending.trade_strategy_id==s.id
+    or action and action.lot and action.lot.umo_token==w.token and action.strategy_id==s.id
+  if (w.phase=="search" or w.phase=="buy" and not inFlight) and GetTime()>=w.deadline then self:UmoRestore(s,"timeout") end
+  return w
+end
+function T:UmoRestore(s,reason)
+  local w=s and self.umoWindows and self.umoWindows[s.id]
+  if not w or w.phase=="restore" then return end
+  w.phase="restore";self.prices[s.item_id]=nil;s.checked=nil;self.nextSearch=GetTime();self.urgentSearch=s.id
+  if self.followupSearch==s.id then self.followupSearch=nil;self.followupResult=nil end
+  self:Record("umo_restore",{strategy=s.id,item_id=s.item_id,reason=reason,elapsed_ms=math.floor((GetTime()-w.started)*1000)})
+end
+function T:UmoGoal()
+  local selected
+  for id in pairs(self.umoWindows or {}) do
+    local s=self.db.strategies[id];local w=self:UmoWindow(s)
+    if w and self:StrategyEnabled(s) and (not selected
+      or w.phase~="restore" and self.umoWindows[selected.id].phase=="restore"
+      or (w.phase=="restore")==(self.umoWindows[selected.id].phase=="restore") and w.started<self.umoWindows[selected.id].started) then selected=s end
+  end
+  return selected
+end
+function T:UmoBaitSold(s,listing)
+  if s.kind~="trap" or not s.umo or not listing.bait or not C:Integer(listing.price) or not self.db.enabled or not s.enabled
+    or self:CrawlerRunning() or self.db.rotation.running and self.db.rotation.current~=s.id
+    or s.resource_pause and s.resource_pause~="NO_BAIT" then return end
+  if listing.umo_receipt then return end
+  for id,row in pairs(s.listings) do if row==listing and self:CancelWasRequested(id) then return end end
+  listing.umo_receipt=true
+  -- The owned/market cache can notice our last bait disappearing before the
+  -- sale receipt arrives. That stock-only pause must not suppress pursuit.
+  if s.resource_pause=="NO_BAIT" then
+    s.resource_pause=nil;s.no_bait_verified_empty=nil;s.wait_code=nil;s.wait_reason=nil
+    if self.db.rotation.advance=="NO_BAIT" then self.db.rotation.advance=nil end
+  end
+  -- A notification is a receipt, unlike ordinary cache absence/cancellation.
+  local remaining=listing.remaining or 0
+  listing.remaining=0;s.sold=(s.sold or 0)+remaining
+  for id,row in pairs(s.listings) do if row==listing then self.own[id]=nil end end
+  if self:UmoWindow(s) then return end -- duplicate/another unit never resets the deadline
+  self.umoWindows=self.umoWindows or {};self.umoSequence=(self.umoSequence or 0)+1
+  self.umoWindows[s.id]={token=self.smartSession..":"..self.umoSequence,context=C.AuctionContext:Snapshot(),phase="search",price=listing.price,started=GetTime(),deadline=GetTime()+2}
+  if self.action and self.action.strategy_id==s.id and self.action.kind=="post" then self.action=nil end
+  self.prices[s.item_id]=nil;s.checked=nil;self.urgentSearch=s.id;self.nextSearch=GetTime()
+  self:Record("umo_started",{strategy=s.id,item_id=s.item_id,price=listing.price,seconds=2})
+end
+function T:UmoAuthorize(lot,s)
+  if not lot.umo_token then return true end
+  local w=self:UmoWindow(s)
+  if not w or w.token~=lot.umo_token or w.phase~="buy" or not self:StrategyEnabled(s)
+    or lot.item_id~=s.item_id or not lot.key or lot.key.itemID~=s.item_id
+    or not C:Integer(lot.unit_price) or not C:Integer(lot.quantity)
+    or lot.unit_price>math.min(w.price,s.price) or lot.cost>lot.quantity*math.min(w.price,s.price) or lot.quantity>self:RemainingGoal(s)
+    or not lot.started_monotonic and GetTime()>=w.deadline then return false,"UMO_WINDOW_CHANGED" end
+  return true
+end
+function T:UmoPlan(s,book)
+  local w=self:UmoWindow(s)
+  if not w or w.phase=="buy" then return end
+  if not book or C:Now()-book.at>2 or not book.audit or not book.audit.result_after_call
+    or book.audit.umo_token~=w.token or not book.key or book.key.itemID~=s.item_id then return end
+  if w.phase=="restore" then
+    -- A live bait at our price or lower already attracts supply. Hand the book
+    -- back to ordinary buying (and its reserve), never post on top of it.
+    if self:BaitPresent(s,book) then
+      self.umoWindows[s.id]=nil;s.wait_code=nil;s.wait_reason=nil;self.followupResult=s.id;return
+    end
+    local own=self:BaitQuantity(s)
+    if own and own>=s.keep then self.umoWindows[s.id]=nil;return end
+    if own and self:SmartPostingAllowed(s) then
+      local price,quantity=s.price,math.max(0,s.keep-own)
+      if s.smart or s.smart_ladder then price,quantity=self:SmartLadderPlan(s,book) end
+      local a=price and self:PostPlan(s,quantity,price,true)
+      if a then a.umo_restore=w.token;return true end
+    end
+    return
+  end
+  local limit=math.min(w.price,s.price);local quantity,cost,maxPrice=0,0,0;local selected
+  local rows=C:Clone(book.rows);table.sort(rows,function(a,b) return a.unit_price<b.unit_price end)
+  for _,row in ipairs(rows) do
+    if row.item_id~=s.item_id or not row.item_key or row.item_key.itemID~=s.item_id then return end
+    if row.unit_price<=limit and (row.search_quantity or row.quantity or 0)>0 then
+      if row.commodity and (not row.ownership_known or row.owned or (row.owner_quantity or 0)>0) then return end
+      if row.ownership_known and not row.owned then
+        if row.commodity then
+          local n=math.min(row.available_quantity or row.quantity or 0,self:RemainingGoal(s)-quantity,math.floor(math.max(0,GetMoney()-cost)/row.unit_price))
+          if n>0 then quantity=quantity+n;cost=cost+n*row.unit_price;maxPrice=row.unit_price;selected=row end
+        elseif row.auction_id and row.unit_price<=GetMoney() then selected=row;quantity=1;cost=row.unit_price;maxPrice=row.unit_price;break end
+      end
+    end
+  end
+  if not selected or quantity<=0 then
+    s.wait_code="UMO_SEARCH";s.wait_reason="Умом: 2 с поиска после выкупа приманки";return
+  end
+  local lot={resale_reference=self:PurchaseResaleReference(s,book),reference_at=book.at,reference_source="above_bait",
+    identity=s.id..":"..tostring(selected.auction_id or self.db.request),rule_id=s.id,item_id=s.item_id,key=C:Clone(selected.item_key),
+    commodity=selected.commodity,auction_id=selected.auction_id,quantity=quantity,cost=cost,unit_price=maxPrice,limit=limit,at=book.at,umo_token=w.token}
+  w.phase="buy"
+  self:Queue({kind="buy",rule_id=s.id,strategy_id=s.id,lot=lot,label="Умом: выкуп после приманки × "..quantity})
+  return true
+end
 function T:StatsSale(s,listing,total)
   self:MetricsSold(s,listing,total)
   local delta=math.max(0,total-(listing.stats_sold or 0))
   if delta==0 then return end
   listing.stats_sold=total
   self:StatsAdd(s,"bait_sold",delta);self:StatsAdd(s,"bait_gross",delta*listing.price)
+  if total>=(listing.original_quantity or total) then self:UmoBaitSold(s,listing) end
 end
 function T:SmartReset(s,reason)
   if not s then return end
@@ -986,6 +1098,17 @@ function T:ResetGoalCounters(mode,id)
   self:Notice("Карточка сброшена и остановлена. Настройки, история и статистика сохранены")
   return true
 end
+-- Series and posting pauses apply to every trap; only price calculation is
+-- optional. Fixed-price cards get the same guard without changing their price.
+function T:TrapState(s)
+  if not s or s.kind~="trap" then return end
+  if not s.smart and not (s.smart_state and s.smart_state.base) then
+    local state=s.smart_state or {};s.smart_state=state
+    self.db.smart_generation=(self.db.smart_generation or 0)+1
+    state.base=s.price;state.generation=self.db.smart_generation;state.phase=state.phase or "watch"
+  end
+  return s.smart_state
+end
 function T:SmartProbeStatus(s)
   local state=s.smart_state
   if state and state.phase=="probe" and state.probe_posted and C:Now()-(state.last_bait_at or C:Now())>10 then
@@ -1000,8 +1123,7 @@ function T:SmartProbeStatus(s)
 end
 function T:SmartPostingAllowed(s)
   if self:RotationActive(s) and self.db.rotation.advance then return false end
-  if not s.smart then return true end
-  local state=s.smart_state
+  local state=self:TrapState(s)
   if not state or not state.base then self:Wait(s,"SMART_PRICE_PENDING","Жду минимум рынка для расчёта цены");return false end
   self:SmartProbeStatus(s)
   if state.pause_until and C:Now()<state.pause_until then
@@ -1049,8 +1171,7 @@ function T:SmartPause(s,reason)
   self:Wait(s,"SMART_PAUSE","Приманку быстро забирают — пауза " .. minutes .. " мин. Закупка продолжается")
 end
 function T:SmartPosted(s,quantity,price)
-  if not s.smart then return end
-  local state=s.smart_state
+  local state=self:TrapState(s);if not state then return end
   state.series_posts=(state.series_posts or 0)+1
   state.bait_units=(state.bait_units or 0)+quantity
   -- Building distinct ladder levels is not evidence that previous bait was eaten.
@@ -1067,8 +1188,8 @@ function T:SmartPosted(s,quantity,price)
   if state.phase=="probe" then state.probe_posted=true;state.probe_price=price end
 end
 function T:SmartPurchase(s,quantity)
-  if not s.smart then return end
-  local state=s.smart_state or {};s.smart_state=state
+  if s.kind~="trap" then return end
+  local state=self:TrapState(s) or {};s.smart_state=state
   state.bought_units=(state.bought_units or 0)+quantity
   if state.bought_units>(state.bait_units or 0) then
     self:SmartReset(s,"productive_purchase")
@@ -1076,7 +1197,7 @@ function T:SmartPurchase(s,quantity)
   end
 end
 function T:SmartFastSale(s,listing)
-  if not s.smart or not self:StrategyEnabled(s) or listing.smart_counted or not listing.bait then return end
+  if s.kind~="trap" or not self:StrategyEnabled(s) or listing.smart_counted or not listing.bait then return end
   listing.smart_counted=true
   local state=s.smart_state
   if not state or not state.base or listing.smart_session~=self.smartSession
@@ -1101,23 +1222,28 @@ function T:SmartSaleNotification(notification,text,id)
         if n==1 and count<=1 then listing=candidate end
       end
     end
+    local alreadySold=listing and (listing.stats_sold or 0)>=(listing.original_quantity or 1)
     if listing and listing.remaining==1 then
       self:StatsSale(s,listing,listing.original_quantity or 1)
       self:SmartFastSale(s,listing)
     end
+    if listing and not alreadySold and (listing.original_quantity or 1)==1 then self:UmoBaitSold(s,listing) end
   end end
 end
 function T:SmartObserve(s,book)
-  if not s.smart then return true end
+  if s.kind~="trap" then return true end
+  local state=self:TrapState(s) or {};s.smart_state=state
   self:SmartProbeStatus(s)
-  local state=s.smart_state or {};s.smart_state=state
   local resumed=state.pause_until and C:Now()>=state.pause_until
   if not state.base or resumed or state.reprice then
     if resumed and book.at<state.pause_until then return false end
-    if not book.minimum then self:Wait(s,"SMART_PRICE_PENDING","На рынке нет чужой цены для расчёта");return false end
-    local bps=math.floor(s.smart_options.discount*100+.5)
-    local base=math.floor(book.minimum/10000)*(10000-bps)+math.ceil((book.minimum%10000)*(10000-bps)/10000)
-    if base<1 then self:Wait(s,"SMART_PRICE_PENDING","Расчётная цена меньше одной меди; измените процент");return false end
+    local base=s.price
+    if s.smart then
+      if not book.minimum then self:Wait(s,"SMART_PRICE_PENDING","На рынке нет чужой цены для расчёта");return false end
+      local bps=math.floor(s.smart_options.discount*100+.5)
+      base=math.floor(book.minimum/10000)*(10000-bps)+math.ceil((book.minimum%10000)*(10000-bps)/10000)
+      if base<1 then self:Wait(s,"SMART_PRICE_PENDING","Расчётная цена меньше одной меди; измените процент");return false end
+    end
     state.base=base;state.market_minimum=book.minimum;state.cap=nil;s.price=base
     s.price_pending=nil
     self.db.smart_generation=(self.db.smart_generation or 0)+1
@@ -1233,7 +1359,7 @@ function T:OwnRefreshDue()
   if not self.ownReady then return now-(self.ownedAsked or -100)>=2,"initial",0 end
   -- The first search after posting a bait must see competing supply before
   -- spending another request on a book we can also update from events.
-  if self.urgentSearch then return false end
+  if self.urgentSearch or self:UmoGoal() then return false end
   if self.ownRefreshAfter and now>=self.ownRefreshAfter and now-(self.ownedAsked or -100)>=2 then
     return true,self.ownRefreshReason or "changed",0
   end
@@ -1376,6 +1502,10 @@ function T:SearchTick()
   self:SaleQueueTick()
   if self.search then
     local q=self.search
+    if C.TradingFlow and C.TradingFlow:Running() and C.TradingFlow.mail_requested and q.flow_token and q.more then
+      if q.ticket then C.AHDiagnostics:Safe("Finish",q.ticket,"flow_mail_priority") end
+      self.search=nil;return
+    end
     if q.more and C.Sniper:CanSend(true,q.strategy) then
       local name,ref=q.more,q.ref;q.more=nil;q.pages=q.pages+1
       q.wire_response_ms=nil;q.response_at=nil;q.server_notice=nil;q.server_notice_ms=nil;q.pending_result=nil
@@ -1417,6 +1547,8 @@ function T:SearchTick()
   if not followup and urgent and self:StrategyEnabled(urgent) and C.Sniper:CanSend(true,urgent) then
     if self.lastUrgentSearch~=urgent.id or selected.id==urgent.id then selected=urgent end
   elseif not followup then self.urgentSearch=nil;urgent=nil end
+  local umo=self:UmoGoal()
+  if umo and C.Sniper:CanSend(true,umo) then selected=umo;followup=nil end
   if not followup and self:StrategyAction() then return end
   if self.db.sale_queue.running and self.db.sale_queue.advance then self:SaleQueueTick();return end
   if selected.kind=="sell" and not self:StrategyEnabled(selected) then return end
@@ -1442,6 +1574,7 @@ function T:SearchTick()
   -- Request the server explicitly, as Auctionator does. Same-call cache events
   -- are ignored; only a matching result after this API call can complete it.
   local q=self.search;q.api="SendSearchQuery";q.commodity=commodity;q.in_call=true
+  local window=self:UmoWindow(selected);q.umo_token=window and window.token
   self.lastSearchSource="strategy"
   q.priority=followup and "after_purchase" or nil
   local previous=selected.last_purchase
@@ -1665,8 +1798,16 @@ end
 function T:StrategyAction(preferred)
   self:SaleQueueTick()
   self:ApplySavedSettings()
-  if self.db.rotation.running and (self.db.rotation.advance or not self.db.rotation.current) then return end
+  if self.db.rotation.running and (self.db.rotation.advance or not self.db.rotation.current) then
+    local current=self.db.strategies[self.db.rotation.current or ""];local w=self:UmoWindow(current)
+    if not w or w.phase=="restore" then return end
+  end
   if C.MarketCollector.requested_at or C.MarketCollector.packing or C.MarketCollector:WantsTurn() then return end
+  local umo=self:UmoGoal()
+  if umo then
+    if self:UmoPlan(umo,self.prices[umo.item_id]) then return true end
+    local w=self:UmoWindow(umo);if w and w.phase~="restore" then return end
+  end
   preferred=preferred or self.followupResult;self.followupResult=nil
   local priority=preferred and self.db.strategies[preferred]
   if priority and self:StrategyEnabled(priority) and self:RemainingGoal(priority)>0 then
@@ -1685,16 +1826,17 @@ function T:StrategyAction(preferred)
     if s.price_probe and GetTime()>s.price_probe.until_time then s.price_probe=nil end
     local book=self.prices[s.item_id]
     local priced=not s.smart or s.smart_state and s.smart_state.base
+    local umoWindow=self:UmoWindow(s)
     local ownAt=s.kind=="trap" and self:BaitQuantity(s)
     local paused=s.smart_state and s.smart_state.pause_until and C:Now()<s.smart_state.pause_until
-    if pass==2 and not paused and not s.bait_draining and not self.urgentSearch and s.kind=="trap" and priced and self:RemainingGoal(s)>0 and book and C:Now()-book.at<=2 then
+    if pass==2 and not umoWindow and not paused and not s.bait_draining and not self.urgentSearch and s.kind=="trap" and priced and self:RemainingGoal(s)>0 and book and C:Now()-book.at<=2 then
       local price,quantity
-      if s.smart then price,quantity=self:SmartLadderPlan(s,book)
+      if s.smart or s.smart_ladder then price,quantity=self:SmartLadderPlan(s,book)
       elseif not self:BaitPresent(s,book) and (ownAt or 0)<s.keep then price=s.price;quantity=s.keep-(ownAt or 0) end
       if price and self:PostPlan(s,quantity,price,true) then return true end
     end
     if priced and book and C:Now()-book.at<=2 then
-      if pass==1 and s.kind=="trap" and self:RemainingGoal(s)>0 then
+      if pass==1 and not umoWindow and s.kind=="trap" and self:RemainingGoal(s)>0 then
         local _,reserveOwn=self:MarketBait(s,book);ownAt=reserveOwn
         -- Commodity purchases select a quantity from the cheapest pool, not an AuctionID.
         local competitor=book.rows[1] and not book.rows[1].commodity and self:SmartCompetitorPrice(s,book)
@@ -1768,10 +1910,12 @@ function T:Post(a)
   if a.bait then
     if not self:SmartPostingAllowed(s) then return false end
     if not book or C:Now()-book.at>2 or self:RemainingGoal(s)==0 then return false end
-    if s.smart then
+    if s.smart or s.smart_ladder then
       local price,quantity=self:SmartLadderPlan(s,book)
       if a.price~=price or a.quantity>(quantity or 0) then return false end
     elseif self:BaitPresent(s,book) or a.price~=s.price or a.quantity>s.keep-(self:BaitQuantity(s) or 0) then return false end
+    local w=self:UmoWindow(s)
+    if w and (w.phase~="restore" or a.umo_restore~=w.token) or a.umo_restore and (not w or w.token~=a.umo_restore) then return false end
   elseif (s.kind~="sell" and own+a.quantity>s.max_active) or not book or C:Now()-book.at>2 or a.price<s.price or (not (s.kind=="trap" and s.unlimited) and self:Committed(s)+a.quantity>s.total) then return false end
   local location,stack=self:Bag(a.item_id)
   if not location or self:PostStock(s,a.commodity,location,stack)<a.quantity then
@@ -1783,7 +1927,7 @@ function T:Post(a)
   local p={trading=true,stage="posting",strategy_id=s.id,item_id=a.item_id,quantity=a.quantity,price=a.price,
     deposit=deposit,
     bait_reference=a.bait and self:PurchaseResaleReference(s,book) or nil,bait_reference_checked=a.bait==true,
-    commodity=a.commodity,bait=a.bait,sale_reason=a.sale_reason,sale_front_id=a.sale_front_id,sale_cycle_id=s.kind=="sell" and s.sale_cycle.id or nil,
+    commodity=a.commodity,bait=a.bait,umo_restore=a.umo_restore,sale_reason=a.sale_reason,sale_front_id=a.sale_front_id,sale_cycle_id=s.kind=="sell" and s.sale_cycle.id or nil,
     sent=GetTime(),location=location,context=a.context}
   C.db.pending=p;s.last_action=C:Now()
   local ok,warning
@@ -1811,6 +1955,7 @@ function T:PostCreated(id)
   if not p or not p.trading or p.external_conflict or p.stage~="posting" then return end
   if not C:Integer(id) then self:Unknown("Игра не сообщила AuctionID выставленного лота");return end
   local s=self.db.strategies[p.strategy_id]
+  if p.bait then self:TrapState(s) end
   s.listings[tostring(id)]={remaining=p.quantity,original_quantity=p.quantity,stats_sold=0,price=p.price,created_at=C:Now(),created_uptime=GetTime(),bait=p.bait,
     sale_cycle_id=p.sale_cycle_id,sale_front_id=p.sale_front_id,smart_session=self.smartSession,smart_generation=s.smart_state and s.smart_state.generation or 0};s.last_post=C:Now();s.last_price=p.price;s.needs_post=false
   self:MetricsPost(s,p,s.listings[tostring(id)])
@@ -1820,6 +1965,7 @@ function T:PostCreated(id)
     series=s.smart_state and s.smart_state.series_posts,series_limit=s.smart_options and s.smart_options.fast_count,
     generation=s.smart_state and s.smart_state.generation})
   if s.kind=="sell" then p.auction_id=id;self:SalePosted(s,p) end
+  if p.umo_restore and self:UmoWindow(s) and self.umoWindows[s.id].token==p.umo_restore then self.umoWindows[s.id]=nil;s.wait_code=nil;s.wait_reason=nil end
   C.db.pending=nil;self.action=nil;self.prices[p.item_id]=nil
   if self:StrategyEnabled(s) and not (s.smart_state and s.smart_state.pause_until and C:Now()<s.smart_state.pause_until) then self.urgentSearch=s.id end
   self:SaleQueueAdvance(s,"posted")
@@ -1882,12 +2028,12 @@ function T:OnEvent(event,...)
   elseif event=="PLAYER_REGEN_ENABLED" and (not self.db.enabled or not C.Adapter:Open()) then self:ReleaseInput()
   elseif event=="AUCTION_HOUSE_SHOW" then
     C.Adapter:InstallAutoRefreshHooks()
-    self.workerReady=false;self.control=nil
+    if not (C.TradingFlow and C.TradingFlow:Running()) then self.workerReady=false end;self.control=nil
     local config=C.Automation and C.Automation.config
     if self.db.enabled and config and config.auto_trade then self:BindInput() end
   elseif event=="AUCTION_HOUSE_CLOSED" then
     self.action=nil;self.search=nil;self.prices={};self.ownReady=false
-    self.workerReady=false;self.control=nil;self:ReleaseInput()
+    if not (C.TradingFlow and C.TradingFlow:Running()) then self.workerReady=false;self:ReleaseInput() end;self.control=nil
     if self.manual and self.manual.kind~="buy" and self.manual.kind~="post" then self.manual=nil end
     if C.db.pending and C.db.pending.trading then self:Unknown("Аукцион закрыт во время выставления") end
   elseif event=="AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then self:Tick(.05)
@@ -1932,7 +2078,7 @@ function T:OnEvent(event,...)
         server_notice=q.server_notice,server_notice_ms=q.server_notice_ms,wire_response_ms=q.wire_response_ms,
         wire_association=q.wire_response_ms and "active_search" or nil,
         freshness=q.server_notice and "server_notice" or q.wire_response_ms and "transport_response" or "unverified_async_result"}
-      audit.sale_visit=q.sale_visit
+      audit.sale_visit=q.sale_visit;audit.umo_token=q.umo_token;audit.flow_token=q.flow_token
       if q.previous_purchase then
         audit.previous_purchase_attempt=q.previous_purchase.attempt_id
         audit.after_purchase_search_ms=q.after_purchase_ms

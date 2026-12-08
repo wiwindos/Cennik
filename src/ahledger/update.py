@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx
 
 from .analytics import analytics_connection, build_database
-from .config import API, Settings
+from .config import API, CRAFTING_LIMIT, Settings
 from .http import RateLimiter
 from .incremental import apply_delta
 from .models import JobSpec
@@ -102,7 +102,7 @@ async def fetch_update(
                     dataset="crafting",
                     url=f"{API}/v1/crafting/{market}",
                     market=market,
-                    params={"profession": profession, "all": "1"},
+                    params={"profession": profession, "all": "1", "limit": str(CRAFTING_LIMIT)},
                 )
             )
         for dataset, params in (

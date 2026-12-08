@@ -1,6 +1,6 @@
 local _, C = ...
 _G.Cennik = C
-C.VERSION = "0.74.22"
+C.VERSION = "0.74.33"
 C.MAX_INTEGER = 9007199254740991
 local function identityText(value)
   return type(value)=="string" and value:match("%S") and value or nil
@@ -40,7 +40,7 @@ function C:RealmName()
     and record.realm==self:RealmAlias(binding) then return record.realm end
   return ""
 end
-function C:ConfirmRealmIdentity(binding)
+function C:ConfirmRealmIdentity(binding,quiet)
   local guid=UnitGUID and UnitGUID("player")
   local name=self:CharacterName()
   local faction=string.lower(UnitFactionGroup("player") or "")
@@ -52,7 +52,7 @@ function C:ConfirmRealmIdentity(binding)
   end
   self.db.realm_confirmations=self.db.realm_confirmations or {}
   self.db.realm_confirmations[guid]={market=binding.market,realm=realm,character=name,faction=faction,confirmed_at=self:Now()}
-  print("Cennik: выбранный рынок подтверждён для этого персонажа по GUID. Выполните /reload и дождитесь Worker/Collector.")
+  if not quiet then print("Cennik: выбранный рынок подтверждён для этого персонажа по GUID. Выполните /reload и дождитесь Worker/Collector.") end
   return true
 end
 function C:PlayerIdentity()
@@ -180,6 +180,7 @@ function C:Initialize()
   if not self:PlayerIdentity() then return false end
   CennikAddonDB = CennikAddonDB or {}
   self.db = CennikAddonDB
+  if self.TradingTurnover then self.TradingTurnover:RestoreRealm() end
   self.db.tasks = self.db.tasks or {}
   self.db.packages = self.db.packages or {}
   self.db.queue = self.db.queue or {}
@@ -305,6 +306,7 @@ SlashCmdList.CENNIK = function(message)
   if message=="collector" or message=="сбор" then C.CollectorUI:Show();return end
   if message=="diagnostics" or message=="диагностика" then C.CollectorUI:Show(true);return end
   if message=="production" or message=="производство" then C.Production:Show();return end
+  if message=="flow" or message=="цикл" then C.TradingFlow:Show();return end
   if message=="crawler" or message=="краулер" then
     if C.Adapter:Open() then C.Trading:Show("crawler") else print("Cennik: откройте аукцион") end
     return

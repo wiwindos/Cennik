@@ -20,6 +20,7 @@ from uuid import uuid4
 import httpx
 import zstandard as zstd
 
+from ahledger.config import CRAFTING_LIMIT
 from ahledger.http import cache_expiry, retry_after
 from ahledger.models import JobSpec
 from ahledger.parsers import parse
@@ -387,7 +388,7 @@ class Workspace:
         specs = []
         if request.dataset == "references":
             specs = [JobSpec(dataset="crafting", url=f"{api}/crafting/{self.ahl_market}", market=self.ahl_market,
-                params={"profession": profession, "all": "1"}) for profession in self.settings().professions]
+                params={"profession": profession, "all": "1", "limit": str(CRAFTING_LIMIT)}) for profession in self.settings().professions]
         else:
             params = {}
             endpoint, item = request.dataset, request.item_id

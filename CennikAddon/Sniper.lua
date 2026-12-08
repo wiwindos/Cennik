@@ -241,6 +241,7 @@ function S:HoldForManualSearch(reason,source)
   self.manualHold=reason;self.manualHoldSource=source
 end
 function S:ResumeSearch()
+  if C.TradingFlow and C.TradingFlow:Running() then return false,"Сначала остановите производственный цикл" end
   if C.db.pending then self:Notice("Сначала завершите или уточните покупку"); return false end
   if not C.Adapter:Open() then self:Notice("Откройте аукцион"); return false end
   if not C:MarketBindingMatches(C.db.current_market) then self:Notice("Подтвердите рынок"); return false end

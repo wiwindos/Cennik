@@ -37,6 +37,7 @@ from .sniper import SnipeBudget, SnipeImport, SnipeMaterials, SnipeRule
 from .vendor_bargains import VendorBargains
 from .read_views import ReadViews
 from .extended import ExtendedRequest
+from .item_context import item_context
 
 
 def create_app(root: Path, *, workspace=None, remote=False) -> FastAPI:
@@ -81,7 +82,7 @@ def create_app(root: Path, *, workspace=None, remote=False) -> FastAPI:
             return JSONResponse({"detail": "Запрос превышает 64 МБ"}, status_code=413)
         response = await call_next(request)
         response.headers.update({"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'",
+            "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://nether.wowhead.com; img-src 'self' data: https://wow.zamimg.com; frame-ancestors 'none'; base-uri 'none'",
             "Referrer-Policy": "no-referrer"})
         return response
 
@@ -461,6 +462,15 @@ def create_app(root: Path, *, workspace=None, remote=False) -> FastAPI:
                 if identity not in known and (identity in translated or str(identity) == q or q.casefold() in (value.name or "").casefold()):
                     result.append({"item_id": identity, "name": value.name, "vendor_sell_copper": value.vendor_sell_copper, "source": "beta"})
         return {"items": result}
+
+    @app.get('/api/v2/opportunity-items')
+    @cached_read
+    def opportunity_items(ids: str = Query(..., max_length=1800), view: bool = False):
+        try:
+            selected=[int(value) for value in ids.split(',')]
+        except ValueError:
+            raise ValueError('Укажите ID предметов через запятую') from None
+        return item_context(workspace, selected)
 
     @app.get("/api/v2/items/{item_id}")
     def item(item_id: int):

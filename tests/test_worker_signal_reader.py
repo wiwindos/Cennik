@@ -49,14 +49,14 @@ def test_obscured_left_uses_fresh_right_marker_and_prefers_it_next_time():
     def capture(box):
         seen.append(box)
         size = (box[2]-box[0], box[3]-box[1])
-        return marker(size, nonce=nonce[0]) if box[0] == 940 else Image.new("RGB", size)
+        return marker(size, nonce=nonce[0]) if box[0] == 880 else Image.new("RGB", size)
     backend.capture_region = capture
     assert backend.signal(TARGET, TOKEN) == Signal(8, 2, 1, 123, 456)
     assert backend.signal_region == "right"
     nonce[0] = 457
     seen.clear()
     assert backend.signal(TARGET, TOKEN) == Signal(8, 2, 1, 123, 457)
-    assert seen == [(940, 50, 1100, 86)]
+    assert seen == [(880, 50, 1100, 86)]
 
 
 def test_covered_marker_is_rejected_and_last_good_signal_is_never_reused():

@@ -54,13 +54,14 @@ def analytics_router(service: AnalyticsService, *, updating: Callable[[], bool] 
     def opportunities(
         strategy: str | None = Query(None, max_length=100),
         profession: str | None = Query(None, max_length=100),
+        item_id: int | None = Query(None, gt=0),
         min_profit: int = Query(0, ge=0), min_roi: Decimal = Query(Decimal(0), ge=0),
         confidence: Literal["limited", "moderate", "strong"] | None = None,
         sort: Literal["rating", "profit", "roi", "freshness"] = "rating",
         limit: int = Query(50, ge=1, le=500), offset: int = Query(0, ge=0, le=1000000),
     ):
         return service.store.listing(service.store.settings().active_market, strategy=strategy,
-            profession=profession,
+            profession=profession, item_id=item_id,
             min_profit=min_profit, min_roi=str(min_roi), confidence=confidence, sort=sort,
             limit=limit, offset=offset)
 

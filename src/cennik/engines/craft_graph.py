@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from functools import cached_property
 
 from cennik.core.models import Recipe, RecipeInput
+from cennik.core.availability import craft_available
 
 MODEL = "shared_batches_v1"
 
@@ -96,7 +97,7 @@ class SearchLimit(ValueError):
 
 def complete(recipe: Recipe) -> bool:
     return bool(
-        recipe.result_item_id is not None
+        craft_available(recipe) and recipe.result_item_id is not None
         and recipe.qty_min
         and recipe.qty_min > 0
         and recipe.qty_max

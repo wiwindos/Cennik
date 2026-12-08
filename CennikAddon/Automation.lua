@@ -26,7 +26,8 @@ function A:Initialize()
   self.db.character=character
   self.db.start_revision=config.start_revision
   local searchToken=config.token .. tostring(config.start_revision or "") .. character
-  if config.any_character and config.auto_sniper then
+  local turnover=C.TradingTurnover and C.TradingTurnover:Active()
+  if config.any_character and config.auto_sniper and not turnover then
     for _,rule in pairs(C.db.sniper and C.db.sniper.rules or {}) do
       if rule.auto_started_token~=searchToken then
         if not rule.removed and C.Sniper:Remaining(rule)>0 then rule.enabled=true end
@@ -38,7 +39,11 @@ function A:Initialize()
   local collectorToken=config.token .. tostring(config.start_revision or "")
   if self.db.collector_auto_token~=collectorToken then
     self.db.collector_auto_token=collectorToken
-    if config.auto_scan~=false and C.db.collector then C.MarketCollector:SetAutoScan(true) end
+    if config.auto_scan~=false and C.db.collector and not turnover then C.MarketCollector:SetAutoScan(true) end
+  end
+  if turnover then
+    C.Sniper:Pause();C.Trading:StopAll();C.MarketCollector:SetAutoScan(false)
+    self.initial_open=false;self.db.resume_pending=false
   end
   self.db.boot=(self.db.boot or 0)+1
   self.loaded=GetTime();self.elapsed=0
@@ -48,18 +53,18 @@ function A:Initialize()
     m:SetPoint("TOPLEFT",UIParent,"TOPLEFT",12,-12)
     if UIParent and UIParent.GetEffectiveScale then m:SetScale(1/UIParent:GetEffectiveScale()) end
     self.cells={}
-    for i=1,13 do
+    for i=1,18 do
       local t=m:CreateTexture(nil,"OVERLAY");self.cells[i]=t;t:SetSize(10,10);t:SetPoint("TOPLEFT",(i-1)*10,0)
     end
     self.label=C.Fonts:CreateFontString(m,nil,"OVERLAY","GameFontHighlightSmall");self.label:SetPoint("TOPLEFT",0,-13);self.label:SetSize(380,42);self.label:SetJustifyH("LEFT");self.label:SetJustifyV("TOP")
   end
   if not self.mirror then
     local m=C.Fonts:CreateFrame("Frame",nil,UIParent);self.mirror=m
-    m:SetSize(130,10);m:SetFrameStrata("TOOLTIP");m:SetFrameLevel(10000);m:EnableMouse(false)
+    m:SetSize(180,10);m:SetFrameStrata("TOOLTIP");m:SetFrameLevel(10000);m:EnableMouse(false)
     m:SetPoint("TOPRIGHT",UIParent,"TOPRIGHT",-12,-12)
     if UIParent and UIParent.GetEffectiveScale then m:SetScale(1/UIParent:GetEffectiveScale()) end
     self.mirrorCells={};self.cellMirrors={}
-    for i=1,13 do
+    for i=1,18 do
       local t=m:CreateTexture(nil,"OVERLAY");self.mirrorCells[i]=t;self.cellMirrors[self.cells[i]]=t
       t:SetSize(10,10);t:SetPoint("TOPLEFT",(i-1)*10,0)
     end
@@ -84,6 +89,7 @@ function A:ScanCapacity()
   return #(C.db.market_scans or {})<m.maxQueue and m:QueuedBytes()+m.maxBytes<=m.maxTotalBytes
 end
 function A:ScanDue()
+  if C.TradingFlow and C.TradingFlow:Running() then return false end
   if C.Trading and C.Trading.CrawlerProbeActive and C.Trading:CrawlerProbeActive() then return false end
   local state=C.db.collector
   return self:IsActive() and state and state.enabled and C.Adapter:Open()
@@ -94,6 +100,7 @@ function A:ScanDue()
     and C:Now()>=(state.next_at or 0)
 end
 function A:SaveDue()
+  if C.TradingFlow and C.TradingFlow:Running() then return false end
   if C.Trading and C.Trading.CrawlerProbeActive and C.Trading:CrawlerProbeActive() then return false end
   if C.Trading and C.Trading:WantsWork() then return false end
   if not self:IsActive() or not C.Adapter:Open() or GetTime()<(self.retry_after or 0) then return false end
@@ -167,7 +174,8 @@ function A:Paint(code)
   for i=1,2 do local offset=(i-1)*6;color(self.cells[i+1],tonumber(token:sub(offset+1,offset+2),16),tonumber(token:sub(offset+3,offset+4),16),tonumber(token:sub(offset+5,offset+6),16)) end
   local r,g,b=32+code*24,16+(math.floor(GetTime())%16)*14,16+(self.db.boot%16)*14
   color(self.cells[4],r,g,b);color(self.cells[5],255-r,255-g,255-b)
-  color(self.cells[6],41,211,89);color(self.cells[7],16,32,self.config.auto_trade and 112 or (self.config.any_character and 80 or 48))
+  local flow=C.TradingFlow and C.TradingFlow:Request()
+  color(self.cells[6],41,211,89);color(self.cells[7],16,32,flow and flow.switch_direction and 176 or flow and 144 or self.config.auto_trade and 112 or (self.config.any_character and 80 or 48))
   if self.config.any_character or self.config.auto_trade then
     local digits={};local value=self.characterKey;local checksum=0
     for i=8,1,-1 do digits[i]=value%16;checksum=checksum+digits[i];value=math.floor(value/16) end
@@ -175,13 +183,21 @@ function A:Paint(code)
     for i=1,3 do local n=(i-1)*3;color(self.cells[7+i],16+14*digits[n+1],16+14*digits[n+2],16+14*digits[n+3]) end
   end
   if self.config.auto_trade then
-    local action=C.Trading and C.Trading:Request()
+    local action=flow or C.Trading and C.Trading:Request()
     local control=code==9 and C.Trading and C.Trading:ControlRequest()
     local digits={};local value=action and action.nonce or control and control.nonce or self.reason_code or 0;local checksum=0
     for i=8,1,-1 do digits[i]=value%16;checksum=checksum+digits[i];value=math.floor(value/16) end
     digits[9]=checksum%16
     for i=1,3 do local n=(i-1)*3;color(self.cells[10+i],16+14*digits[n+1],16+14*digits[n+2],16+14*digits[n+3]) end
   end
+  local key=flow and tonumber((flow.input_key or self.config.trade_key or "F7"):match("^F(%d+)$")) or 0
+  if flow and flow.switch_direction then key=flow.switch_direction=="DOWN" and 13 or 14 end
+  color(self.cells[14],16+14*key,201,67)
+  local digits={};local value=flow and flow.switch_target or 0;local checksum=0
+  for i=8,1,-1 do digits[i]=value%16;checksum=checksum+digits[i];value=math.floor(value/16) end
+  digits[9]=checksum%16
+  for i=1,3 do local n=(i-1)*3;color(self.cells[14+i],16+14*digits[n+1],16+14*digits[n+2],16+14*digits[n+3]) end
+  color(self.cells[18],16+14*(flow and flow.switch_delay or 0),187,83)
   self.label:SetText("Cennik авто: " .. (self.reason or names[code] or "ожидание"))
 end
 function A:Prepare()
@@ -242,11 +258,21 @@ function A:Tick(elapsed)
   if self.db.local_pause then self:Paint(0);return end
   if GetTime()-self.loaded<3 then self.reason="Загрузка интерфейса";self:Paint(1);return end
   if not C:MarketBindingMatches(C.db.current_market) then self.reason="Подтвердите рынок персонажа";self:Paint(6);return end
+  if C.TradingTurnover and C.TradingTurnover:Active() and not C.TradingFlow:Running() then
+    C.TradingTurnover:Bootstrap();self.reason="Подключаю оборот через твинка";self:Paint(1);return
+  end
   if self.config.any_character and not self.config.client_id then
     if C.db.pending then self.reason="Уточните прежнюю покупку перед сменой персонажа";self:Paint(6);return end
     local busy,reason,reasonCode=self:Busy(true)
     if busy then self.reason=reason;self.reason_code=reasonCode or 0;self:Paint(1);return end
     self.reason="Worker подключает текущего персонажа; требуется сохранение /reload";self:Paint(7);return
+  end
+  if C.TradingFlow and C.TradingFlow:Running() then
+    if C.db.pending then self.reason="Цикл: жду результат покупки";self:Paint(1);return end
+    local control=self.config.auto_trade and C.Trading:ControlRequest()
+    if control then self.reason="Подключаю производственный цикл";self:Paint(9);return end
+    local action=C.TradingFlow:Request() or C.Trading:Request()
+    self.reason=C.TradingFlow:Status();self:Paint(action and 8 or 2);return
   end
   self:InitialOpen()
   local trade=self.config.auto_trade and C.Trading and C.Trading:Request()

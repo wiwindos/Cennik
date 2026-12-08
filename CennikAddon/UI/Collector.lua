@@ -15,6 +15,7 @@ local menuItems={
   {id="automation",label="Автоцикл: статус"},
   {id="auto_scan",label="Автоскан",collector=true},
   {id="trading",label="Автоторговля / ловушка / продажа",auction=true},
+  {id="flow",label="Закупка → крафт → почта"},
   {id="crawler",label="Краулер · поиск гэпа / автовыкуп",auction=true},
 }
 function U:MenuReason(item)
@@ -32,6 +33,7 @@ function U:MenuAction(item)
     if item.id=="crawler" then C.Trading:Show("crawler")
     elseif item.id=="trading" then C.Trading:Show()
     elseif item.section then C.UI:SelectSection(item.section) else C.UI:SelectSection("Opportunities") end
+  elseif item.id=="flow" then C.TradingFlow:Show()
   elseif item.id=="production" then C.Production:Show()
   elseif item.id=="professions" then C.Professions:Capture()
   elseif item.id=="role" then C.CharacterRole:Show()

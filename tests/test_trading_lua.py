@@ -154,7 +154,9 @@ def test_cancelled_trap_purchase_records_actual_quote_failure_reason(exchange):
     lua = trading(exchange)
     lua.execute("""
       local _,strategy=tr:AddStrategy(def)
-      tr.db.auto_confirm=false
+      tr.db.auto_confirm=false;strategy.confirm_immediate=false
+      -- Exercise terminal cancellation; quote resizing has separate coverage.
+      tr.RetrySmallerQuote=function() return false end
       local function prepare()
         tr:Observe(2589,Cennik.Adapter:Results(2589,C_AuctionHouse.MakeItemKey(2589),true))
         assert(tr:StrategyAction());Game.click(function() assert(tr:Execute()) end)
@@ -284,17 +286,13 @@ def test_trap_command_raises_over_sniper_and_fits_resized_game(exchange):
       local panel=tr.panel
       assert(panel:IsShown() and sniper.activeWindow==panel)
       assert(panel:GetFrameStrata()=='DIALOG' or panel:GetFrameStrata()=='FULLSCREEN_DIALOG')
-      assert(panel.cennikTradeScale*650<=420 and panel.cennikTradeScale*900<=848)
+      assert(panel.cennikTradeScale*panel:GetHeight()<=420 and panel.cennikTradeScale*panel:GetWidth()<=848)
       sniper:FocusWindow(sniper.overlay)
       SlashCmdList.CENNIK('trap');assert(sniper.activeWindow==panel,'repeated command must raise again')
-      for _,frame in ipairs(Game.frames) do
-        if frame:GetParent()==panel and frame:GetText()=='Дополнительно…' then frame.scripts.OnClick() end
-      end
-      assert(tr.advanced:IsShown() and sniper.activeWindow==tr.advanced)
-      for _,frame in ipairs(Game.frames) do
-        if frame:GetParent()==tr.advanced and frame:GetText()=='Готово' then frame.scripts.OnClick() end
-      end
-      assert(not tr.advanced:IsShown() and sniper.activeWindow==panel)
+      panel.advancedButton.scripts.OnClick()
+      assert(panel.details:IsShown() and panel.groups.trap:IsShown() and sniper.activeWindow==panel)
+      panel.back.scripts.OnClick()
+      assert(not panel.details:IsShown() and panel.editor:IsShown() and sniper.activeWindow==panel)
     """)
 
 
@@ -604,6 +602,8 @@ def test_simple_form_starts_trap_and_hides_unrelated_fields(exchange):
     lua = trading(exchange)
     lua.execute("""
       tr:Show('trap');local p=tr.panel
+      assert(p.unlimited:GetChecked() and not p.quantity:IsShown())
+      p.unlimited:SetChecked(false);p.unlimited.scripts.OnClick();tr:RefreshPanel()
       assert(p.quantity:IsShown() and p.keep:IsShown() and not p.total:IsShown())
       p.item:SetText('2589');p.copper:SetText('10');p.quantity:SetText('1000');p.keep:SetText('3')
       Game.click(function() p.run.scripts.OnClick() end)
@@ -652,16 +652,16 @@ def test_bait_posts_only_after_empty_price_check_and_ignores_other_price_volume(
 def test_missing_bait_and_deposit_reasons_are_visible_and_recorded(exchange):
     lua = trading(exchange)
     lua.execute("""
-      local ok;ok,strategy=tr:AddStrategy(def);assert(ok);Game.bagQuantity=0
+      local ok;ok,strategy=tr:AddStrategy(def);assert(ok);Game.bagQuantity=0;tr.db.worker_required=false
       tr:Observe(2589,{},C_AuctionHouse.MakeItemKey(2589))
       assert(not tr:StrategyAction());assert(strategy.wait_code=='NO_BAIT' and strategy.resource_pause=='NO_BAIT')
-      assert(tr:Status():find('сумках'))
+      assert(tr:Status()==strategy.wait_reason)
       local n=#tr.db.history;tr:StrategyAction();assert(#tr.db.history==n,'wait logging must not flood')
       Game.bagQuantity=10;Game.event('BAG_UPDATE_DELAYED');tr:Observe(2589,{},C_AuctionHouse.MakeItemKey(2589));assert(tr:StrategyAction())
       C_AuctionHouse.CalculateCommodityDeposit=function() return nil end
       Game.click(function() assert(not tr:Execute()) end)
       assert(strategy.wait_code=='DEPOSIT_PENDING' and not Cennik.db.pending)
-      assert(tr:Status():find('залог'))
+      assert(tr:Status()==strategy.wait_reason)
     """)
 
 

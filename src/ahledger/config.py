@@ -6,6 +6,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
+CRAFTING_LIMIT = 3000  # AHledger validates querystring/limit <= 3000.
+
 
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")

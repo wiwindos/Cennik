@@ -19,6 +19,8 @@ END = (41, 211, 89)
 VERSION_COLOR = (16, 32, 48)
 ANY_CHARACTER_COLOR = (16, 32, 80)
 TRADING_COLOR = (16, 32, 112)
+FLOW_COLOR = (16, 32, 144)
+SWITCH_COLOR = (16, 32, 176)
 WAIT_REASONS = {
     1: "Ждём завершения торговой операции", 2: "Ожидание: персонаж в бою",
     3: "Ожидание: открыт ввод текста", 4: "Пауза: ручная работа с аукционом",
@@ -46,6 +48,10 @@ class Signal:
     boot: int
     character: int | None = None
     request: int | None = None
+    input_key: str | None = None
+    switch_direction: str | None = None
+    switch_target: int | None = None
+    switch_delay: int | None = None
 
 
 def decode_signal(image, token):
@@ -71,12 +77,14 @@ def decode_signal(image, token):
                     near(row[1], colors[0])
                     and near(row[2], colors[1])
                     and near(row[5], END)
-                    and (near(row[6], VERSION_COLOR) or near(row[6], ANY_CHARACTER_COLOR) or near(row[6], TRADING_COLOR))
+                    and any(near(row[6], color) for color in (VERSION_COLOR, ANY_CHARACTER_COLOR, TRADING_COLOR, FLOW_COLOR, SWITCH_COLOR))
                 ):
                     continue
                 r, g, b = row[3]
                 code, heartbeat, boot = round((r - 32) / 24), round((g - 16) / 14), round((b - 16) / 14)
-                trading = near(row[6], TRADING_COLOR)
+                switching = near(row[6], SWITCH_COLOR)
+                flow = near(row[6], FLOW_COLOR) or switching
+                trading = near(row[6], TRADING_COLOR) or flow
                 if not (0 <= code <= (9 if trading else 7) and 0 <= heartbeat <= 15 and 0 <= boot <= 15):
                     continue
                 canonical = (32 + code * 24, 16 + heartbeat * 14, 16 + boot * 14)
@@ -103,7 +111,33 @@ def decode_signal(image, token):
                         request = 0
                         for digit in digits[:8]:
                             request = request*16+digit
-                    return Signal(code, heartbeat, boot, identity, request), (x + round(3.5*stride), y)
+                    input_key = None
+                    switch_direction = switch_target = switch_delay = None
+                    if flow:
+                        if code != 8 or x+13*stride >= pixels.width:
+                            continue
+                        key_cell = pixels.getpixel((x+13*stride,y))
+                        key_index = round((key_cell[0]-16)/14)
+                        if not (key_index in (13,14) if switching else 1 <= key_index <= 12) or not near(key_cell,(16+14*key_index,201,67)):
+                            continue
+                        if switching:
+                            if x+17*stride >= pixels.width:
+                                continue
+                            raw = [v for i in range(14,17) for v in pixels.getpixel((x+i*stride,y))[:3]]
+                            digits = [round((v-16)/14) for v in raw]
+                            if any(not 0<=v<=15 or abs(raw[i]-(16+14*v))>5 for i,v in enumerate(digits)) or sum(digits[:8])%16!=digits[8]:
+                                continue
+                            switch_target = 0
+                            for digit in digits[:8]:
+                                switch_target = switch_target*16+digit
+                            delay_cell = pixels.getpixel((x+17*stride,y))
+                            switch_delay = round((delay_cell[0]-16)/14)
+                            if not 1<=switch_delay<=10 or not near(delay_cell,(16+14*switch_delay,187,83)) or not switch_target or switch_target==identity:
+                                continue
+                            switch_direction = 'DOWN' if key_index==13 else 'UP'
+                        else:
+                            input_key = f"F{key_index}"
+                    return Signal(code, heartbeat, boot, identity, request, input_key, switch_direction, switch_target, switch_delay), (x + round(3.5*stride), y)
     return None
 
 
@@ -143,7 +177,7 @@ class CycleWindows(WindowsGame):
                 raise
         if not self.ready(target):
             raise InputNotSentError(self.last_problem or "Для системного ввода выбранное окно WoW должно быть активным")
-        if key not in KEYS:
+        if key not in (*KEYS, 'UP', 'DOWN', 'ENTER'):
             raise ValueError("Системный ввод поддерживает F1–F12")
         if self.input_mode == "auto" and self.user.GetForegroundWindow() != target["hwnd"]:
             raise InputNotSentError("Окно сменилось перед вводом; нажатие не отправлено")
@@ -168,11 +202,14 @@ class CycleWindows(WindowsGame):
 
         self.user.SendInput.argtypes = [w.UINT, c.POINTER(Input), c.c_int]
         self.user.SendInput.restype = w.UINT
-        virtual = 0x6F+int(key[1:])
+        virtual = {'UP':0x26, 'DOWN':0x28, 'ENTER':0x0D}.get(key)
+        if virtual is None:
+            virtual = 0x6F+int(key[1:])
+        extended = 1 if key in {'UP','DOWN'} else 0
         down, up = Input(), Input()
         down.type = up.type = 1
-        down.payload.keyboard = Keyboard(virtual, 0, 0, 0, 0)
-        up.payload.keyboard = Keyboard(virtual, 0, 2, 0, 0)
+        down.payload.keyboard = Keyboard(virtual, 0, extended, 0, 0)
+        up.payload.keyboard = Keyboard(virtual, 0, extended | 2, 0, 0)
         if self.user.SendInput(1, c.byref(down), c.sizeof(Input)) != 1:
             raise OSError("Windows отклонила системное нажатие")
         try:
@@ -203,7 +240,7 @@ class CycleWindows(WindowsGame):
                 target["hwnd"], c.byref(rect)
             ):
                 return None
-            width, height = min(160, rect.right), min(36, rect.bottom)
+            width, height = min(220, rect.right), min(36, rect.bottom)
             if width < 70 or height < 10:
                 return None
             regions = {
@@ -252,6 +289,7 @@ class CycleWindows(WindowsGame):
             return ImageGrab.grab(bbox=bbox, all_screens=True, include_layered_windows=True)
 
 
+
 class AuctionCycle:
     def __init__(self, root, backend=None, clock=None):
         self.root = root
@@ -281,6 +319,8 @@ class AuctionCycle:
         self.reopen_waiting_for_target = None
         self.trade_wait_key = None
         self.verify_failure = None
+        from .character_turnover import CharacterTurnover
+        self.turnover = CharacterTurnover(self)
 
     def record(self, event, **details):
         try:
@@ -302,8 +342,10 @@ class AuctionCycle:
         current = self.engine().signal(target, self.settings['token'])
         self.verify_ms = round((time.perf_counter()-started)*1000, 2)
         # A fresh heartbeat may tick between captures; only state and boot must match.
-        expected = (signal.code, signal.boot, signal.character, signal.request)
-        actual = None if current is None else (current.code, current.boot, current.character, current.request)
+        def addressed(s):
+            return (s.code,s.boot,s.character,s.request,s.input_key,s.switch_direction,s.switch_target,s.switch_delay)
+        expected = addressed(signal)
+        actual = None if current is None else addressed(current)
         self.verify_failure = None if actual == expected else 'indicator_missing' if actual is None else 'identity_or_request_changed'
         return actual == expected
 
@@ -495,6 +537,8 @@ class AuctionCycle:
                     self.trade_wait(observed_signal, 'window_unavailable', self.message)
                     return
                 signal = observed_signal or self.engine().signal(target, self.settings["token"])
+                if self.turnover.tick(signal):
+                    return
                 if not signal:
                     self.message = getattr(self.engine(), 'last_problem', '') or "Не виден индикатор. Выполните /reload; оставьте окно видимым и не перекрывайте его верхний левый угол"
                     self.observe('indicator_missing:'+self.message, message=self.message)
@@ -646,16 +690,25 @@ class AuctionCycle:
                         self.trade_wait(signal, 'signal_recheck_failed', "Индикатор изменился перед вводом; жду актуальное действие",
                                         verification_reason=self.verify_failure or 'signal_mismatch')
                         return
+                    input_key = signal.input_key or self.settings.get("trade_key", "F7")
+                    if signal.switch_direction:
+                        if not dynamic or signal.switch_direction not in {'UP','DOWN'} or not signal.switch_target or signal.switch_target==signal.character or not signal.switch_delay or not 1<=signal.switch_delay<=10:
+                            self.trade_wait(signal,'invalid_character_switch','Недопустимая команда смены персонажа')
+                            return
+                        self.turnover.begin(signal, route)
+                    if input_key not in KEYS or signal.input_key and (signal.code != 8 or input_key == self.settings.get("reload_key", "F8")):
+                        self.trade_wait(signal, 'invalid_flow_key', "Недопустимая клавиша производственного цикла")
+                        return
                     # Persist intent BEFORE input. A crash or lost acknowledgement cannot repeat a purchase.
                     self.state.update(trade_sent=ticket, trade_sent_at=now, trade_connection=connection)
                     started = time.perf_counter()
                     atomic_json(self.state_path, self.state)
                     journal_ms = round((time.perf_counter()-started)*1000, 2)
                     started = time.perf_counter()
-                    self.engine().press(target, self.settings.get("trade_key", "F7"))
+                    self.engine().press(target, input_key)
                     press_ms = round((time.perf_counter()-started)*1000, 2)
                     purpose = "trade_ready" if signal.code == 9 else "trade"
-                    self.record("key_sent", key=self.settings.get("trade_key", "F7"), purpose=purpose, request=signal.request,
+                    self.record("key_sent", key=input_key, purpose=purpose, request=signal.request,
                                 read_ms=getattr(self.engine(), 'signal_read_ms', None), verify_ms=self.verify_ms,
                                 journal_ms=journal_ms, press_ms=press_ms, region=getattr(self.engine(), 'signal_region', None),
                                 sync_offline=connected_offline, sync_pending=local_ready or connected_pending,

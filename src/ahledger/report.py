@@ -63,7 +63,7 @@ def create_report(state: State, *, settings: Settings | None = None) -> dict:
         "raw_auction_scans": "unavailable",
         "contact_url": "https://ahledger.com/contact",
         "source_limits": {
-            "crafting": "500 per profession; no documented pagination, a 500-row result is PARTIAL",
+            "crafting": "Up to 3000 requested per profession; a response reaching its reported limit remains PARTIAL",
             "disenchant": "100 ranked rows; all=true does not remove the cap",
             "deals": "200 ranked rows per sort; overlap deduplicated, no exhaustive listing history",
             "structure": "60 positions; partial market structure",

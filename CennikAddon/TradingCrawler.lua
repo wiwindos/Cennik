@@ -364,6 +364,7 @@ function T:CrawlerStop()
   end
 end
 function T:CrawlerSetMonitoring(enabled,withBuying)
+  if enabled and C.TradingFlow and C.TradingFlow:Running() then return false,"Сначала остановите производственный цикл" end
   if enabled and self.db.crawler.review_required then return false,"Заблокированы строки старого примера. Импортируйте свой список предметов" end
   if enabled and (C.db.pending or not C:MarketBindingMatches(C.db.current_market)) then return false,"Завершите операцию и подтвердите рынок" end
   if not withBuying then self.db.crawler.auto_buy=false;self:CrawlerDropAction("CRAWLER_MONITOR_ONLY") end
@@ -384,6 +385,7 @@ function T:CrawlerSetMonitoring(enabled,withBuying)
   self:Record("crawler_monitor",{enabled=enabled==true});return true
 end
 function T:CrawlerSetAutoBuy(enabled)
+  if enabled and C.TradingFlow and C.TradingFlow:Running() then return false,"Сначала остановите производственный цикл" end
   if enabled then
     if self.db.crawler.review_required then return false,"Заблокированы строки старого примера. Импортируйте свой список предметов" end
     if not next(self.db.crawler.limits) and not next(self.db.crawler.unresolved) then return false,"Сначала импортируйте максимальные цены" end

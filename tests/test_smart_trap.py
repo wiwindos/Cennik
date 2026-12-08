@@ -356,6 +356,8 @@ def test_fast_sale_pauses_only_its_goal_and_does_not_block_another_ticket_or_pur
       assert(b.smart_state~=s.smart_state)
       Game.bagQuantity=100
       tr.Bag=function(self,item) return ItemLocation:CreateFromBagAndSlot(0,item),100 end
+      tr:ResourceTick(true) -- stock recovery invalidates the previous market snapshot
+      tr:Observe(2592,book(1000,20),C_AuctionHouse.MakeItemKey(2592))
       tr.ownedAsked=GetTime()
       s.smart_options.fast_count=1
       post(888);tr.urgentSearch=nil

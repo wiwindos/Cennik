@@ -150,6 +150,7 @@ function M:ScannerCanStart(scanner)
   return ok and ready
 end
 function M:WantsTurn()
+  if C.TradingFlow and C.TradingFlow:Running() then return false end
   local state=C.db and C.db.collector
   if not state or self.requested_at or self.packing or not C.Adapter:Open() then return false end
   if self.manualRequested and GetTime()<(self.manualRetryAt or 0) then return false end

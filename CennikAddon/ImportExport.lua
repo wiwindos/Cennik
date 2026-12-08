@@ -126,7 +126,7 @@ end
 local function settingsPick(source,keys)
   local out={};for _,key in ipairs(keys) do if source[key]~=nil then out[key]=C:Clone(source[key]) end end;return out
 end
-local strategyKeys={"kind","item_id","price","portion","total","keep","max_active","cooldown","unlimited","smart","smart_options","smart_ladder","sell_options","sell_from_bags","fast","confirm_immediate"}
+local strategyKeys={"kind","item_id","price","portion","total","keep","max_active","cooldown","unlimited","smart","smart_options","smart_ladder","sell_options","sell_from_bags","fast","confirm_immediate","umo"}
 local sniperKeys={"id","item_id","quantity","mode","unit_limit_copper","discount_bps","priority","use_bags","item_level","item_suffix","pet_id"}
 local function strategyKey(def) return table.concat({def.kind,def.item_id,def.smart and "smart" or tostring(def.price)},"|") end
 local function sniperKey(def)
@@ -138,7 +138,7 @@ function C:SettingsExport()
   local data={version=1,source={character=self:CharacterName(),realm=self:RealmName(),market=self.db.current_market},
     trading={fast=T.db.fast~=false,auto_confirm=T.db.auto_confirm~=false,strategies={}},
     crawler={jorka=T:CrawlerJorka(),gap=T:CrawlerGap(),second_price_units=T:CrawlerSecondPriceUnits(),watch_seconds=T:CrawlerWatchSeconds(),max_units=T.db.crawler.max_units,items={}},
-    sniper={budget=self.db.sniper.budget_copper,rules={}}}
+    sniper={budget=self.db.sniper.budget_copper,rules={}},flow=self.TradingFlow and self:Clone(self.TradingFlow.db.config) or nil}
   local ids={};for id,s in pairs(T.db.strategies) do if not s.removed then ids[#ids+1]=id end end;table.sort(ids)
   for _,id in ipairs(ids) do
     local s=T.db.strategies[id];local clean=settingsPick(s.pending_settings or s,strategyKeys);clean.batch_selected=s.batch_selected~=false
@@ -188,6 +188,7 @@ function C:SettingsPreview(text)
       assert(valid.unit_limit_copper<=9007199254740991,"Слишком большая цена")
       out.sniper.rules[#out.sniper.rules+1]=valid
     end
+    if data.flow~=nil and self.TradingFlow then local config,why=self.TradingFlow:Validate(data.flow,false);assert(config,why);out.flow=config end
     out.summary="Карточек: "..#out.trading.strategies.." · целей снайпера: "..#out.sniper.rules.." · предметов краулера: "..out.crawler_count
     return out
   end)
@@ -195,6 +196,8 @@ function C:SettingsPreview(text)
   return result
 end
 function C:SettingsApply(text)
+  if self.TradingFlow and self.TradingFlow.db and self.TradingFlow.db.receiving then return false,"Дождитесь получения вложения и обновления сумок перед импортом" end
+  if self.TradingFlow and self.TradingFlow.db and self.TradingFlow.db.intent then return false,"Сначала сверьте незавершённую отправку почты" end
   local T,S=self.Trading,self.Sniper
   if self.db.pending then return false,"Сначала завершите или уточните текущую операцию" end
   if T.search or S.current or self.Scanner.active or T:ManualBusy() then return false,"Дождитесь завершения поиска или ручной операции" end
@@ -233,6 +236,7 @@ function C:SettingsApply(text)
   local d=T.db.crawler
   for _,key in ipairs({"gap","watch_seconds","second_price_units","jorka","max_units","limits","unresolved"}) do d[key]=preview.crawler[key] end
   d.list_revision=d.list_revision+1;d.structure_revision=d.structure_revision+1;d.import_version=2;d.review_required=false;d.resolve_paused=true;d.watch=nil
+  if preview.flow then T.db.flow=T.db.flow or {};T.db.flow.config=self:Clone(preview.flow) end
   T:Initialize();T:Record("settings_imported",{cards=#preview.trading.strategies,crawler=preview.crawler_count,sniper=#snipes})
   if T.panel then T:ChooseMode("trap") end
   if T.crawlerPanel then T.crawlerPanel.units:SetText(d.max_units);T:RefreshCrawler() end

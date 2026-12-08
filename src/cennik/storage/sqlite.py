@@ -7,8 +7,9 @@ from pathlib import Path
 
 from cennik.core.diagnostics import empty_metadata_summary, summarize_run
 from cennik.core.models import AnalyticsSettings, Opportunity, Run
+from cennik.core.availability import opportunity_clause
 from .retention import rotate_results
-from cennik.core.calculation import HEAVY,config_key,extended_stale,rehome
+from cennik.core.calculation import HEAVY,config_key,extended_stale,rehome,selection_matches
 
 
 class Store:
@@ -98,15 +99,20 @@ class Store:
                         run.generation=old.generation
                     carry=[]
                     if old:
-                        match='IN' if scope=='light' else 'NOT IN'
-                        for row in db.execute('SELECT payload FROM opportunities WHERE run_id=? AND strategy '+match+' (?,?)',[old.run_id,*sorted(HEAVY)]):
+                        selection=(run.diagnostics.get('extended_analysis') or {}).get('selection') or {}
+                        if scope=='light':
+                            previous_rows=db.execute('SELECT payload FROM opportunities WHERE run_id=? AND strategy IN (?,?)',[old.run_id,*sorted(HEAVY)])
+                        else:
+                            previous_rows=db.execute('SELECT payload FROM opportunities WHERE run_id=?',[old.run_id])
+                        for row in previous_rows:
                             item=Opportunity.model_validate_json(row[0])
-                            if (item.strategy_id in HEAVY)==(scope=='light'):
-                                if item.strategy_id not in run.config.enabled_strategies:continue
-                                if scope=='extended' and config_key(old.config)!=config_key(run.config):continue
-                                if item.strategy_id in HEAVY and 'extended_analysis' not in item.details:
-                                    item.details['extended_analysis']={'generation':old.generation,'config':config_key(old.config),'computed_at':old.as_of.isoformat(),'selection':{}}
-                                carry.append(rehome(item,run))
+                            heavy=item.strategy_id in HEAVY
+                            if item.strategy_id not in run.config.enabled_strategies:continue
+                            if scope=='extended' and heavy and selection_matches(item,selection):continue
+                            if scope=='extended' and not heavy and config_key(old.config)!=config_key(run.config):continue
+                            if heavy and 'extended_analysis' not in item.details:
+                                item.details['extended_analysis']={'generation':old.generation,'config':config_key(old.config),'computed_at':old.as_of.isoformat(),'selection':{}}
+                            carry.append(rehome(item,run))
                     if scope=='light' and old and old.diagnostics.get('extended_analysis'):
                         run.diagnostics['extended_analysis']=old.diagnostics['extended_analysis']
                     elif scope=='light' and carry:
@@ -174,15 +180,18 @@ class Store:
 
     def listing(self, market: str | None, *, strategy: str | None = None, min_profit: int = 0,
                 min_roi: str = "0", confidence: str | None = None, sort: str = "rating",
-                limit: int = 50, offset: int = 0, profession: str | None = None) -> dict:
+                limit: int = 50, offset: int = 0, profession: str | None = None, item_id: int | None = None) -> dict:
         orders = {"rating": "rating DESC", "profit": "profit DESC", "roi": "roi DESC", "freshness": "age ASC"}
         if sort not in orders:
             raise ValueError("Invalid sort")
         run = self.latest(market, published=True, summary=True)
         if run is None:
             return {"items": [], "total": 0, "run_id": None, "market": market, "limit": limit, "offset": offset, "professions": []}
-        clauses = ["run_id=?", "market=?", "profit>=?", "roi>=CAST(? AS REAL)"]
+        clauses = ["run_id=?", "market=?", "profit>=?", "roi>=CAST(? AS REAL)", opportunity_clause()]
         params: list = [run.run_id, market, min_profit, min_roi]
+        if item_id is not None:
+            clauses.append("json_extract(payload,'$.item_id')=?")
+            params.append(item_id)
         if strategy:
             clauses.append("strategy=?")
             params.append(strategy)
@@ -211,4 +220,8 @@ class Store:
     def detail(self, market: str | None, identity: str) -> Opportunity | None:
         with self.connection() as db:
             row = db.execute("SELECT o.payload FROM opportunities o JOIN published p ON p.run_id=o.run_id WHERE o.id=? AND p.market=? AND o.market=?", [identity, market, market]).fetchone()
-            return Opportunity.model_validate_json(row[0]) if row else None
+            if not row:
+                return None
+            # The same policy applies to planning, export and old direct links.
+            allowed = db.execute("SELECT 1 FROM opportunities WHERE id=? AND " + opportunity_clause(), [identity]).fetchone()
+            return Opportunity.model_validate_json(row[0]) if allowed else None

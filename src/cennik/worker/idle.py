@@ -191,6 +191,8 @@ class WindowsGame:
         hwnd = target["hwnd"]
         if key == "SPACE":
             virtual, scan = 0x20, 0x39
+        elif key in {'UP','DOWN','ENTER'}:
+            virtual, scan = {'UP':(0x26,0x48),'DOWN':(0x28,0x50),'ENTER':(0x0D,0x1C)}[key]
         elif key in [f"F{i}" for i in range(1, 13)]:
             number = int(key[1:])
             virtual = 0x6F + number
@@ -198,6 +200,8 @@ class WindowsGame:
         else:
             raise ValueError("Поддерживаются Space и F1–F12")
         code = 1 | (scan << 16)
+        if key in {'UP','DOWN'}:
+            code |= 1 << 24
         if not self.user.PostMessageW(hwnd, 0x100, virtual, code):
             raise OSError("Не удалось отправить клавишу")
         try:

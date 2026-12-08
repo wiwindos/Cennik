@@ -65,6 +65,14 @@ function S:Buy(identity,automatic,strategyID)
     local allowed,reason=C.Trading:CrawlerAuthorize(lot,lot.rule_id)
     if not allowed then return reject("Предмет или список краулера изменился. Покупка заблокирована",reason) end
   end
+  if lot.flow_token then
+    local allowed,reason=C.TradingFlow:Authorize(lot)
+    if not allowed then return reject("Условия производственного цикла изменились",reason) end
+  end
+  if lot.umo_token then
+    local allowed,reason=C.Trading:UmoAuthorize(lot,C.Trading.db.strategies[strategyID])
+    if not allowed then return reject("Окно Умом завершено",reason) end
+  end
   if self.current then self:CancelSearch("Проверка приостановлена для покупки выбранной находки"); self.pauseUntil=GetTime()+5 end
   if not C.Adapter:Ready("sniper") then return reject("Аукцион занят другой операцией. Покупка не отправлена; нажмите снова после её завершения") end
   if not C:MarketBindingMatches(rule.definition.market) or C.db.sniper.workspace_id~=C.db.workspace_id then return reject("Подтвердите рынок и рабочее пространство. Покупка не отправлена") end
@@ -112,6 +120,14 @@ function S:ConfirmPurchase()
   if p.crawler or type(p.rule_id)=="string" and p.rule_id:match("^crawler_") then
     local allowed,reason=C.Trading:CrawlerAuthorize(p,p.rule_id)
     if not allowed then self:StopPurchase(reason);return reject("Список краулера изменился. Покупка заблокирована") end
+  end
+  if p.flow_token then
+    local allowed,reason=C.TradingFlow:Authorize(p)
+    if not allowed then self:StopPurchase(reason);return reject("Условия производственного цикла изменились") end
+  end
+  if p.umo_token then
+    local allowed,reason=C.Trading:UmoAuthorize(p,C.Trading.db.strategies[p.trade_strategy_id])
+    if not allowed then self:StopPurchase(reason);return reject("Условия режима Умом изменились") end
   end
   if C:Now()-p.quoted_at>3 then self:StopPurchase("QUOTE_EXPIRED"); return reject("Котировка старше 3 секунд. Покупка не отправлена; получите новую котировку") end
   if p.cost>GetMoney() then

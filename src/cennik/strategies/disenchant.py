@@ -10,6 +10,7 @@ from cennik.engines.disenchant import BUNDLED, DisenchantRules, expected_gross
 from cennik.engines.economics import auction_net, cheapest_material
 from cennik.engines.liquidity import CraftLiquidity
 from cennik.strategies.common import opportunity
+from cennik.core.availability import disenchant_available
 
 
 class DisenchantValuation:
@@ -17,10 +18,12 @@ class DisenchantValuation:
         self.context = context
         self.strategy = strategy
         self.rules = context.disenchant or DisenchantRules.model_validate_json(BUNDLED.read_bytes())
-        self.metadata = self.rules.metadata()
+        self.metadata = context.disenchant_metadata or self.rules.metadata()
         self.liquidity = CraftLiquidity(context)
 
     def quote(self, item_id: int, quantity: int) -> tuple[dict | None, str | None]:
+        if not disenchant_available(item_id):
+            return None, 'item_not_disenchantable_forever'
         if item_id in self.rules.exclusions:
             return None, "disenchant_excluded"
         pool = self.rules.yields(item_id)

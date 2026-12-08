@@ -21,6 +21,7 @@ function T:Initialize()
   self.action=nil;self.search=nil;self.urgentSearch=nil;self.lastUrgentSearch=nil;self.prices={};self.searchTypes={};self.trapRules={};self.own={};self.ownReady=false
   self.ownedAsked=nil;self.ownedUpdated=nil;self.ownRefreshAfter=nil;self.ownRefreshReason=nil
   self.followupSearch=nil;self.followupResult=nil
+  self.umoWindows={};self.umoSequence=0
   self.cancelIntents={}
   self.saleIndividualCommodityIDs={}
   C.Adapter.autoPurchaseReceipt=nil;C.Adapter.coalescedViews=nil
@@ -33,6 +34,7 @@ function T:Initialize()
   self.db=db
   db.loaded_addon_version=C.VERSION;db.loaded_at=C:Now()
   self:CrawlerInitialize()
+  if C.TradingFlow then C.TradingFlow:Initialize() end
   db.managed_rules=db.managed_rules or {}
   if not db.immediate_default_v1 then db.immediate_default_v1=true;db.auto_confirm=true end
   self:MetricsInit()
@@ -52,7 +54,7 @@ function T:Initialize()
     goal.bait_draining=nil
     goal.no_bait_verified_empty=nil
   end end
-  for _,goal in pairs(db.strategies) do if goal.smart then
+  for _,goal in pairs(db.strategies) do if goal.kind=="trap" then
     goal.smart_options=self:SmartConfig(goal)
     if goal.smart_state then
       goal.smart_state.probes=nil;goal.smart_state.competitor_price=nil
@@ -200,6 +202,7 @@ function T:ManualEvent(event,...)
   return finishedSearch
 end
 function T:PurchaseRule(id)
+  if id=="flow_raw" and C.TradingFlow then return C.TradingFlow:Rule() end
   if type(id)=="string" and id:match("^crawler_") then return self:CrawlerRule(id) end
   local s=self.db and self.db.strategies[id]
   if not s or s.kind~="trap" then return end
@@ -235,6 +238,8 @@ function T:Enable(enabled)
     end
   elseif C.db.pending and C.db.pending.sniper and (C.db.pending.stage=="quoted" or C.db.pending.stage=="await_quote") then C.Sniper:StopPurchase("TRADING_STOPPED") end
   if not enabled then
+    if C.TradingFlow and C.TradingFlow:Running() then C.TradingFlow:Stop("Торговля остановлена",true) end
+    self.umoWindows={}
     self.db.rotation.running=false;self.db.rotation.current=nil;self.db.rotation.advance=nil
     self.db.sale_queue={running=false}
     self:ReleaseInput()
@@ -289,6 +294,7 @@ function T:ControlRequest()
   return self.control
 end
 function T:Status()
+  if C.TradingFlow and C.TradingFlow:Running() then return C.TradingFlow:Status() end
   local p=C.db and C.db.pending
   if p then
     if p.stage=="unknown" then return "Результат операции неизвестен — уточните его перед продолжением" end
@@ -306,6 +312,8 @@ function T:Status()
   end
   if waiting then return waiting end
   if self.action then return self.action.label end
+  local umo=self:UmoGoal();local w=umo and self:UmoWindow(umo)
+  if w then return "Умом · "..C.Items:Name(umo.item_id).." · "..(w.phase=="restore" and "восстанавливаю приманку" or "ловлю предложения после выкупа приманки") end
   if self.search or C.Sniper.current then return "Проверяю цены и количество" end
   local rotation=self.db.rotation
   if rotation.running then
@@ -355,7 +363,7 @@ function T:StrategyEnabled(s)
   local r=self.db.rotation
   return s.kind~="trap" or not r or not r.running or r.current==s.id
 end
-function T:Fast(s) if s and s.crawler then return true end;if s and s.kind=="trap" and s.fast~=nil then return s.fast end return self.db.fast~=false end
+function T:Fast(s) if self:UmoWindow(s) then return true end;if s and s.crawler then return true end;if s and s.kind=="trap" and s.fast~=nil then return s.fast end return self.db.fast~=false end
 function T:AutoConfirm(s)
   if s and s.kind=="trap" and s.confirm_immediate~=nil then return s.confirm_immediate end
   return self.db.auto_confirm~=false
@@ -364,7 +372,7 @@ function T:PrepareQuoteConfirmation()
   local p=C.db.pending
   if not p or not p.sniper or not p.auto_trade or p.stage~="quoted" or self.action or not self:Active()
     or not C.Adapter:QuoteReady(p) then return false end
-  if p.crawler or self:AutoConfirm(self.db.strategies[p.trade_strategy_id or ""]) then return C.Sniper:ConfirmPurchase() end
+  if p.crawler or p.umo_token or p.flow_token or self:AutoConfirm(self.db.strategies[p.trade_strategy_id or ""]) then return C.Sniper:ConfirmPurchase() end
   self:Queue({kind="confirm",strategy_id=p.trade_strategy_id,label="Подтвердить котировку"})
   return true
 end
@@ -383,10 +391,11 @@ function T:ResourceTick(force)
   self.resourcesAfter=GetTime()+1
   for _,s in pairs(self.db.strategies) do if s.kind=="trap" and s.enabled and not s.removed then
     local reason,threshold
+    local umo=self:UmoWindow(s);local pursuing=umo and umo.phase~="restore"
     local stock=self:Bag(s.item_id)
     local book=self.prices[s.item_id]
     if stock then s.no_bait_verified_empty=nil
-    else
+    elseif not pursuing then
       if book and C:Now()-book.at<=2 then
         s.no_bait_verified_empty=self:MarketBait(s,book)==0 or nil
         if s.no_bait_verified_empty then reason="NO_BAIT" end
@@ -401,6 +410,7 @@ function T:ResourceTick(force)
       elseif s.resource_pause=="NO_GOLD" then threshold=s.resource_price end
       if GetMoney()==0 or threshold and GetMoney()<threshold then reason="NO_GOLD" end
     end
+    if reason and umo then self.umoWindows[s.id]=nil end
     local draining=not stock and reason~="NO_BAIT"
     if draining and not s.bait_draining then
       self:Record("bait_stock_exhausted",{strategy=s.id,item_id=s.item_id,market_pending=not book})
@@ -466,6 +476,7 @@ function T:SetAllBatchSelected(checked,kind)
   if kind=="trap" and checked and self.db.rotation.running then self:ResourceTick(true) end
 end
 function T:StartAllTraps()
+  if C.TradingFlow and C.TradingFlow:Running() then return false,"Сначала остановите производственный цикл" end
   if self:CrawlerRunning() then return false,"Сначала остановите краулер кнопкой «Стоп»" end
   if C.db.pending then return false,"Дождитесь результата текущей операции" end
   if self.FlushCardDrafts then local ok,reason=self:FlushCardDrafts();if not ok then return false,reason end end
@@ -488,6 +499,7 @@ function T:RotationTick()
   local r=self.db.rotation
   if not r.running or not self.db.enabled or C.db.pending or self.action or self.search or C.Sniper.current then return end
   local current=r.current and self.db.strategies[r.current]
+  local umo=self:UmoWindow(current);if umo and umo.phase~="restore" then return end
   if current and self:StrategyEnabled(current) and current.batch_selected and self:RemainingGoal(current)>0 and not r.advance then return end
   local previous=r.current;local after=tonumber(previous and previous:match("_(%d+)$")) or 0
   local goals=self:RotationGoals();local selected
@@ -538,7 +550,7 @@ function T:ValidateStrategy(def)
   local unlimited=def and def.kind=="trap" and def.unlimited==true
   local total=unlimited and (C:Integer(def.total) and def.total<=1000000 and def.total or 1000) or def and def.total
   local options,smartError
-  if smart then options,smartError=self:SmartConfig(def);if not options then return nil,smartError end end
+  if def and def.kind=="trap" then options,smartError=self:SmartConfig(def);if not options then return nil,smartError end end
   if not def or (def.kind~="trap" and def.kind~="sell") or not C:Integer(def.item_id)
     or not C:Integer(def.price,smart or def.kind=="sell") or not C:Integer(def.portion) or def.portion>1000000
     or not C:Integer(total) or total>1000000
@@ -546,13 +558,15 @@ function T:ValidateStrategy(def)
     or not C:Integer(def.cooldown,true) or def.cooldown>3600 then return nil,"Проверьте цену и целые количества" end
   local out={}
   for _,key in ipairs({"kind","item_id","price","portion","total","keep","max_active","cooldown"}) do out[key]=def[key] end
+  if def.umo~=nil and type(def.umo)~="boolean" then return nil,"Проверьте режим Умом" end
+  out.umo=def.kind=="trap" and def.umo==true
   out.total=total;out.unlimited=unlimited
   out.smart=smart;out.smart_options=options
   if def.kind=="sell" then
     local sell,reason=self:SaleConfig(def);if not sell then return nil,reason end
     out.sell_options=sell;out.max_active=0;out.sell_from_bags=def.sell_from_bags==true
   end
-  out.smart_ladder=smart and def.smart_ladder==true or false
+  out.smart_ladder=def.kind=="trap" and def.smart_ladder==true or false
   if def.fast~=nil then out.fast=def.fast==true end
   if def.confirm_immediate~=nil then out.confirm_immediate=def.confirm_immediate==true or false end
   return out
@@ -571,7 +585,7 @@ function T:ApplySavedSettings(only,force)
     for key,value in pairs(def) do if key~="price" or not keepPrice then s[key]=C:Clone(value) end end
     if s.kind=="sell" then self:SaleRebaseTarget(s) end
     if saleChanged then self:ResetSaleObservation(s) end
-    if not def.smart then s.smart_options=nil end
+    if s.kind~="trap" then s.smart_options=nil end
     if reprice then
       self.prices[s.item_id]=nil
       if s.smart and s.smart_state and s.smart_state.base then s.smart_state.reprice=true else s.smart_state=nil end
@@ -619,7 +633,7 @@ function T:AddStrategy(def,existingID)
   if previous then
     if previous.item_id~=def.item_id or previous.kind~=def.kind then return false,"Для другого предмета создайте новую цель" end
     if previous.kind=="trap" and not clean.unlimited and clean.total<=self:CycleBought(previous) then return false,"Цель выполнена. Увеличьте общее количество" end
-    for _,key in ipairs({"price","portion","total","keep","max_active","cooldown","sell_options","sell_from_bags","unlimited"}) do previous[key]=C:Clone(clean[key]) end
+    for _,key in ipairs({"price","portion","total","keep","max_active","cooldown","sell_options","sell_from_bags","unlimited","umo"}) do previous[key]=C:Clone(clean[key]) end
     for _,key in ipairs({"fast","confirm_immediate"}) do if clean[key]~=nil then previous[key]=clean[key] end end
     previous.smart=smart;previous.smart_options=options;previous.smart_state=nil
     previous.smart_ladder=clean.smart_ladder
@@ -656,6 +670,7 @@ function T:SetAutoRule(id,enabled)
   return true
 end
 function T:StartGoal(mode,values,id)
+  if C.TradingFlow and C.TradingFlow:Running() then return false,"Сначала остановите производственный цикл" end
   if self:CrawlerRunning() then return false,"Сначала остановите краулер кнопкой «Стоп»" end
   if C.db.pending then return false,"Сначала завершите текущую операцию" end
   local goalID
@@ -702,6 +717,7 @@ function T:StopGoal(mode,id)
     self.db.auto_rules[id]=nil
   elseif self.db.strategies[id] then
     self.db.strategies[id].enabled=false;self.db.strategies[id].sale_restart_requested=nil
+    if self.umoWindows then self.umoWindows[id]=nil end
     if self.db.rotation.running and self.db.rotation.current==id then self.db.rotation.advance="STOPPED" end
     if self.trapRules[id] then self.trapRules[id].enabled=false end
     if self.db.active_trap==id then self.db.active_trap=nil end
@@ -716,6 +732,7 @@ function T:StopGoal(mode,id)
   if not any then self:Enable(false) else self:Notice("Цель остановлена; остальные продолжают работать") end
 end
 function T:StopAll()
+  if C.TradingFlow and C.TradingFlow:Running() then C.TradingFlow:Stop("Остановлено всё",true) end
   self:CrawlerStop()
   self.db.sale_queue={running=false}
   self.db.rotation.running=false;self.db.rotation.current=nil;self.db.rotation.advance=nil
@@ -772,13 +789,14 @@ function T:Unknown(reason)
 end
 function T:PurchaseFinished(p,state)
   if not p.auto_trade then return end
+  if p.flow_token and C.TradingFlow then C.TradingFlow:PurchaseFinished(p,state) end
   if p.crawler then self:CrawlerPurchaseFinished(p,state) end
   if state=="bought" then self:MetricsPurchase(p) end
   local s=p.trade_strategy_id and self.db.strategies[p.trade_strategy_id]
   if s and state=="bought" then
     s.bought=(s.bought or 0)+p.quantity
     self:StatsAdd(s,"bought_qty",p.quantity);self:StatsAdd(s,"bought_cost",p.cost)
-    if s.smart then self:SmartPurchase(s,p.quantity) end
+    if s.kind=="trap" then self:SmartPurchase(s,p.quantity) end
     if self:RemainingGoal(s)==0 then s.enabled=false end
   end
   local previous=s and s.last_purchase
@@ -787,6 +805,7 @@ function T:PurchaseFinished(p,state)
     after_previous_purchase_ms=previous and math.floor((GetTime()-previous.at)*1000),
     first_followup_search_ms=previous and previous.first_search_ms})
   if s and state=="bought" then s.last_purchase={at=GetTime(),attempt_id=p.attempt_id} end
+  if s and p.umo_token then self:UmoRestore(s,state) end
   C.Adapter:NoteAutoPurchase(p,state)
   if p.trade_strategy_id then self.prices[p.item_id]=nil end
   self.action=nil
@@ -799,6 +818,7 @@ function T:FollowupGoal()
   self.followupSearch=nil
 end
 function T:ContinuePurchase(p,state,manual)
+  if p.umo_token then return end
   if (state~="bought" and state~="api_error" and state~="unknown") or manual or not p.auto_trade then return end
   local s=p.trade_strategy_id and self.db.strategies[p.trade_strategy_id]
   if not s or s.kind~="trap" or not self:StrategyEnabled(s) or self:RemainingGoal(s)==0 then return end
@@ -835,11 +855,14 @@ function T:Queue(action)
   return action
 end
 function T:Request()
+  if C.TradingFlow and C.TradingFlow:Running() then C.TradingFlow:PlanMail() end
+  if C.TradingFlow and C.TradingFlow:Running() and C.TradingFlow:Request() then return C.TradingFlow:Request() end
   if self.CrawlerProbeActive and self:CrawlerProbeActive() then self.action=nil;return end
   if not self:Active() then self:CrawlerActionRejected(self.action,"trading_inactive",self:WorkerStatus());self.action=nil;return end
   if not C.db.pending and C.MarketCollector:WantsTurn() then self:CrawlerActionRejected(self.action,"full_scan");self.action=nil;return end
   if self.action and GetTime()-self.action.created>3 then
     local action=self.action;self:CrawlerActionRejected(action,"action_expired");self.action=nil;self.prices={}
+    if action.lot and action.lot.umo_token then self:UmoRestore(self.db.strategies[action.strategy_id],"action_expired") end
     self:Record("action_expired",{request=action.nonce,action=action.kind,strategy=action.strategy_id,
       item_id=action.item_id or action.lot and action.lot.item_id,age_ms=math.floor((GetTime()-action.created)*1000)})
     local p=C.db.pending
@@ -866,8 +889,10 @@ function T:Request()
   return a
 end
 function T:Execute()
+  local flow=C.TradingFlow and C.TradingFlow:Request()
+  if flow then return C.TradingFlow:ExecuteNative() end
   if self.db and self.db.enabled and not self.workerReady and self.control then
-    if not C.db.pending and C.AuctionContext:Matches(self.control.context) then
+    if not C.db.pending and (C.TradingFlow and C.TradingFlow:Running() and C.TradingFlow:Ready() or C.AuctionContext:Matches(self.control.context)) then
       self.workerReady=true;self.control=nil;self:Notice("Worker подключён. Ищу предложения");return true
     end
     return false
@@ -889,6 +914,8 @@ function T:Execute()
     if a.strategy_id then
       local s=self.db.strategies[a.strategy_id]
       if not self:StrategyEnabled(s) or a.lot.quantity>self:RemainingGoal(s) then return false end
+      local allowed=self:UmoAuthorize(a.lot,s)
+      if not allowed then self:UmoRestore(s,"action_expired");return false end
     elseif not self.db.auto_rules[a.rule_id] then return false end
     if a.strategy_id and a.lot.commodity and a.lot.cost>GetMoney() then
       local quantity=math.min(a.lot.quantity,math.floor(GetMoney()/math.max(1,a.lot.unit_price)))
@@ -899,6 +926,7 @@ function T:Execute()
     local ok,reason,code=C.Sniper:Buy(a.rule_id,true,a.strategy_id)
     if ok and a.lot.price_probe and a.strategy_id then self.db.strategies[a.strategy_id].price_probe=nil end
     if not ok and not C.db.pending then
+      if a.lot.umo_token and a.strategy_id then self:UmoRestore(self.db.strategies[a.strategy_id],"buy_rejected") end
       -- Nothing was sent: discard this snapshot rather than issuing new input
       -- tickets for the same rejected lot on every frame. Sent/unknown operations
       -- retain their pending state and are never retried here.
@@ -917,6 +945,7 @@ function T:Execute()
   end
 end
 function T:ResizeQuote(p,unit,total)
+  if p.umo_token then return false end
   if not p.auto_trade or not p.trade_strategy_id or not p.commodity then return false end
   local s=self.db.strategies[p.trade_strategy_id]
   if not self:StrategyEnabled(s) then return false end
@@ -931,6 +960,7 @@ function T:ResizeQuote(p,unit,total)
   return true
 end
 function T:RetrySmallerQuote(p,unit,total)
+  if p.umo_token then return false end
   if C.db.pending~=p or p.stage~="await_quote" or not p.auto_trade or not p.commodity or p.quantity<=1 then return false end
   local s=p.trade_strategy_id and self.db.strategies[p.trade_strategy_id]
   if not self:StrategyEnabled(s) or s.kind~="trap" or self:RemainingGoal(s)==0 then return false end
@@ -975,6 +1005,11 @@ function T:Tick(elapsed)
     elseif p.trading and p.stage=="post_warning" and not self.action then
       self:Queue({kind="post_confirm",label="Подтвердить выставление"})
     elseif p.trading and GetTime()-p.sent>15 then self:Unknown("Нет подтверждения выставления") end
+    return
+  end
+  if C.TradingFlow and C.TradingFlow:Running() then
+    if self.action then self:Request() end
+    if self.search then self:SearchTick() end
     return
   end
   if self:CrawlerRunning() then return end

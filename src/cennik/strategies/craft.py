@@ -5,6 +5,7 @@ from cennik.core.models import Opportunity
 from cennik.engines.economics import auction_net, cheapest_material
 from cennik.engines.liquidity import CraftLiquidity
 from cennik.strategies.common import opportunity
+from cennik.core.availability import craft_available
 
 
 class SimpleCraftArbitrage:
@@ -15,6 +16,9 @@ class SimpleCraftArbitrage:
         results = []
         liquidity = CraftLiquidity(context)
         for recipe in context.provider.recipes():
+            if not craft_available(recipe):
+                context.reject(self.id, 'recipe_unavailable_forever')
+                continue
             output = context.prices.current.get(recipe.result_item_id) if recipe.result_item_id is not None else None
             problem = context.prices.usable(output, item_id=recipe.result_item_id, strategy=self.id, purpose="sale")
             if problem:
